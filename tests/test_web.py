@@ -267,6 +267,13 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.req("POST", route, auth=self.owner)[0], 404)
         self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1][0]["total"], -35000)
 
+    def test_demo_page_expires_without_opening_private_api(self):
+        with unittest.mock.patch.object(config, "GUFINN_TEST_UNTIL", 4_000_000_000):
+            self.assertEqual(self.req("GET", "/gufinn-test")[0], 200)
+            self.assertEqual(self.req("GET", "/api/tx?from=2026-09-01&to=2026-09-30")[0], 401)
+        with unittest.mock.patch.object(config, "GUFINN_TEST_UNTIL", 0):
+            self.assertEqual(self.req("GET", "/gufinn-test")[0], 404)
+
     def test_healthz(self):
         st, body, _ = self.req("GET", "/healthz")
         self.assertEqual((st, body["ok"], body["db"]), (200, True, "ok"))

@@ -1,8 +1,9 @@
-import { api, ServerStore } from './store.js';
+import { api as serverApi, ServerStore } from './store.js';
+import { DemoStore } from './gufinn-demo.js';
+import { forecastHistoryStart, monthForecast } from './forecast.mjs';
 import { parseAmount, parseText } from './parse.js';
 import { scanReceipt, stopOcr } from './ocr.js';
 
-const store = new ServerStore();
 const $ = (id) => document.getElementById(id);
 const dialog = $('dialog');
 const content = $('dialog-content');
@@ -23,6 +24,13 @@ const localDate = () => {
   const parts = Object.fromEntries(jakarta.formatToParts().map(({ type, value }) => [type, value]));
   return `${parts.year}-${parts.month}-${parts.day}`;
 };
+const demo = /^\/gufinn-test\/?$/.test(location.pathname);
+const store = demo ? new DemoStore(localDate()) : new ServerStore();
+const api = demo ? store.api.bind(store) : serverApi;
+if (demo) {
+  $('login').hidden = true;
+  $('demo-banner').hidden = false;
+}
 const humanDate = (date) => dateFormatter.format(new Date(date + 'T00:00:00Z'));
 const monthLabel = (month) => new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })
   .format(new Date(month + '-01T00:00:00Z'));
@@ -88,12 +96,28 @@ function amounts(total) {
 function heading(name, subtitle) {
   return `<div class="grid"><h1>${name}</h1>${subtitle ? `<p class="muted">${subtitle}</p>` : ''}</div>`;
 }
-function home(rows) {
+function forecastCard(forecast, compact = false) {
+  const title = compact ? '<h2>Proyeksi akhir bulan</h2>' : '<h2>Proyeksi arus kas akhir bulan</h2>';
+  if (!forecast) return `<section class="card grid">${title}
+    <p class="muted">Riwayat belum cukup untuk menghitung proyeksi. Catat pengeluaran pada beberapa hari berbeda agar polanya terlihat.</p></section>`;
+  const basis = forecast.months
+    ? `Rata-rata pengeluaran harian dari ${forecast.months} bulan sebelumnya.`
+    : `Rata-rata pengeluaran harian dari ${forecast.sampleDays} hari yang sudah lewat bulan ini.`;
+  return `<section class="card grid">${title}
+    <div class="summary">
+      <div class="compact"><small>Perkiraan pengeluaran</small><strong>${rp(forecast.estimatedExpense)}</strong></div>
+      <div class="compact"><small>Perkiraan selisih</small><strong>${signed(forecast.estimatedNet)}</strong></div>
+    </div>
+    ${compact ? '<a class="quiet forecast-link" href="#laporan">Lihat di Laporan</a>' : `<p class="muted">${forecast.remaining ? basis : 'Bulan ini berakhir hari ini.'} Selisih memakai pemasukan yang sudah tercatat sampai hari ini.</p>`}
+  </section>`;
+}
+function home(rows, forecast) {
   const t = totals(rows);
   const diff = t.masuk - t.keluar;
   return `<div class="stack">
     ${heading('Halo, ' + esc(state.user.nama || 'Pemilik'), monthLabel(state.month))}
     <section class="hero card grid"><h2>Selisih bulan ini</h2><p class="amount">${diff < 0 ? '−' : ''}${rp(diff)}</p>${amounts(t)}</section>
+    ${forecastCard(forecast, true)}
     <div class="spread"><h2>Transaksi terbaru</h2><a class="quiet" href="#arus-kas">Lihat semua</a></div>
     ${items(rows.slice(0, 5))}
     <section class="card spread"><p class="connection"><span></span> WhatsApp belum terhubung</p>
@@ -122,7 +146,7 @@ function wallets(data) {
     <strong class="value ${w.total > 0 ? 'income' : ''}">${signed(w.total)}</strong></div>`).join('')}</section>`
     : '<p class="card muted">Nama dompet akan muncul setelah dipakai untuk mencatat.</p>'}</div>`;
 }
-function report(rows) {
+function report(rows, forecast, showForecast) {
   const t = totals(rows);
   const groups = new Map();
   const categories = new Map();
@@ -145,6 +169,7 @@ function report(rows) {
     <div class="actions">${monthInput()}<label>Kelompok<select id="period">
       <option value="a-month" ${monthMode ? 'selected' : ''}>Bulan</option><option value="a-year" ${monthMode ? '' : 'selected'}>Tahun</option></select></label></div>
     <section class="hero card grid"><h2>${monthMode ? monthLabel(state.month) : year}</h2>${amounts(t)}</section>
+    ${showForecast ? forecastCard(forecast) : ''}
     <section class="card grid"><h2>Pengeluaran per ${monthMode ? 'minggu' : 'bulan'}</h2>
       <div class="chart">${keys.map((key) => {
         const amount = groups.get(key) || 0;
@@ -176,14 +201,20 @@ async function render() {
       slot.innerHTML = wallets(data);
       return;
     }
-    if (view === 'beranda') state.month = localDate().slice(0, 7);
+    const today = localDate();
+    if (view === 'beranda') state.month = today.slice(0, 7);
     const yearly = view === 'laporan' && state.period === 'a-year';
+    const showForecast = !yearly && view !== 'arus-kas' && state.month === today.slice(0, 7);
     const year = state.month.slice(0, 4);
-    const rows = await store.list(yearly ? year + '-01-01' : state.month + '-01', yearly ? year + '-12-31' : monthEnd(state.month));
+    const start = yearly ? year + '-01-01' : state.month + '-01';
+    const end = yearly ? year + '-12-31' : monthEnd(state.month);
+    const data = await store.list(showForecast ? forecastHistoryStart(today) : start, end);
+    const rows = showForecast ? data.filter((tx) => tx.tanggal >= start) : data;
+    const forecast = showForecast ? monthForecast(data, today, end) : null;
     if (current !== state.draw) return;
     state.index = new Map(rows.map((tx) => [String(tx.id), tx]));
-    if (view === 'beranda') slot.innerHTML = home(rows);
-    if (view === 'laporan') slot.innerHTML = report(rows);
+    if (view === 'beranda') slot.innerHTML = home(rows, forecast);
+    if (view === 'laporan') slot.innerHTML = report(rows, forecast, showForecast);
     if (view === 'arus-kas') {
       slot.innerHTML = `<div class="stack">${heading('Arus Kas')}<div class="grid">${monthInput()}
         <label>Cari transaksi<input id="search" type="search" placeholder="Nama, kategori, atau jumlah"></label></div>
@@ -410,18 +441,31 @@ async function trash() {
 }
 function privacy() {
   open('Privasi dan data', `<div class="grid"><section class="card grid">
-    <div class="compact"><h3>Catatan</h3><p class="muted">Disimpan di server Gufinn milikmu.</p></div>
+    <div class="compact"><h3>Catatan</h3><p class="muted">${demo ? 'Mode tes memakai data contoh di peramban ini.' : 'Disimpan di server Gufinn milikmu.'}</p></div>
     <div class="compact"><h3>Foto struk</h3><p class="muted">Dibaca di perangkatmu. Gufinn menyimpan catatannya saja.</p></div>
-    <div class="compact"><h3>Cadangan</h3><p class="muted">Dicadangkan setiap hari. Server menyimpan 14 cadangan terbaru.</p></div>
+    ${demo ? '' : '<div class="compact"><h3>Cadangan</h3><p class="muted">Dicadangkan setiap hari. Server menyimpan 14 cadangan terbaru.</p></div>'}
     <div class="compact"><h3>Statistik penggunaan</h3><p class="muted">Mati.</p></div>
     </section><button type="button" class="secondary" data-whatsapp>Koneksi WhatsApp</button>
     <button type="button" class="secondary" id="trash">Sampah</button>
-    <button type="button" class="quiet" id="logout">Keluar</button></div>`);
+    ${demo ? '<button type="button" class="quiet" id="reset-demo">Reset data contoh</button>' : '<button type="button" class="quiet" id="logout">Keluar</button>'}</div>`);
   $('trash').onclick = trash;
-  $('logout').onclick = async () => {
-    try { await api('POST', '/api/web/logout', {}); location.reload(); }
-    catch (error) { fail(error); }
-  };
+  if (demo) {
+    $('reset-demo').onclick = () => {
+      open('Reset data contoh', '<div class="grid"><p>Perubahan tes di peramban ini akan diganti dengan data contoh awal.</p><button type="button" class="danger-button" id="confirm-reset-demo">Reset</button></div>');
+      $('confirm-reset-demo').onclick = async () => {
+        store.reset();
+        state.wallets = await api('GET', '/api/wallets');
+        dialog.close();
+        notify('Data contoh direset.');
+        render();
+      };
+    };
+  } else {
+    $('logout').onclick = async () => {
+      try { await api('POST', '/api/web/logout', {}); location.reload(); }
+      catch (error) { fail(error); }
+    };
+  }
 }
 async function enter() {
   state.user = await api('GET', '/api/me');

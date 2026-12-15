@@ -39,7 +39,12 @@ GUFINN_CSP = (
 WEB_COOKIE = "__Host-gufinn"
 WEB_SESSION_SECONDS = 7 * 86400
 
-TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".gz": "application/gzip"}
+TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".gz": "application/gzip",
+}
 BODY_MAX = 65536
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 TIME_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
@@ -389,6 +394,10 @@ class Handler(BaseHTTPRequestHandler):
             self._healthz()
         elif path == "/":
             self._static("index.html")
+        elif path in ("/gufinn-test", "/gufinn-test/"):
+            if time.time() >= config.GUFINN_TEST_UNTIL:
+                return self._json(404, {"error": "Akses testing telah ditutup."})
+            self._static("gufinn.html")
         elif path in ("/gufinn", "/gufinn/"):
             self._static("gufinn.html")
         elif path.startswith("/static/"):

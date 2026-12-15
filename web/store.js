@@ -36,7 +36,7 @@ export class ServerStore {
 }
 
 // Same seed as db.SEED — a guest never asks the server for categories.
-const SEED = [
+export const SEED = [
   ['masuk', 'Gaji', 'Umum', 'payments'], ['masuk', 'Bonus', 'Umum', 'redeem'], ['masuk', 'Investasi', 'Umum', 'trending_up'],
   ['masuk', 'Lainnya', 'Umum', 'add_circle'],
   ['keluar', 'Makanan & Minuman', 'Makan di luar', 'restaurant'], ['keluar', 'Makanan & Minuman', 'Groceries', 'shopping_cart'],
