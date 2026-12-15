@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import time
 import threading
 
 _local = threading.local()
@@ -42,6 +43,10 @@ CREATE TABLE IF NOT EXISTS sent_reports (
   sent_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   PRIMARY KEY (kind, period_key)
 );
+CREATE TABLE IF NOT EXISTS web_sessions (
+  token_hash  TEXT PRIMARY KEY,
+  expires_at  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -67,7 +72,7 @@ SEED = [
     ("keluar", "Lainnya", "Umum", "more_horiz"),
 ]
 
-TX_COLS = ("jenis", "jumlah", "kategori", "subkategori", "catatan", "tanggal", "waktu", "sumber")
+TX_COLS = ("jenis", "jumlah", "kategori", "subkategori", "catatan", "tanggal", "waktu", "sumber", "dompet")
 
 
 def connect():
@@ -97,6 +102,17 @@ def init(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
     con = connect()
     con.executescript(SCHEMA)
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        columns = {row["name"] for row in con.execute("PRAGMA table_info(transactions)")}
+        if "dompet" not in columns:
+            con.execute("ALTER TABLE transactions ADD COLUMN dompet TEXT NOT NULL DEFAULT ''")
+        if "deleted_at" not in columns:
+            con.execute("ALTER TABLE transactions ADD COLUMN deleted_at TEXT")
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     seed()
     con.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', '1')")
 
@@ -112,14 +128,14 @@ def seed():
 
 def add_tx(tx):
     cur = connect().execute(
-        "INSERT INTO transactions (jenis,jumlah,kategori,subkategori,catatan,tanggal,waktu,sumber) VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO transactions (jenis,jumlah,kategori,subkategori,catatan,tanggal,waktu,sumber,dompet) VALUES (?,?,?,?,?,?,?,?,?)",
         (tx["jenis"], tx["jumlah"], tx["kategori"], tx["subkategori"], tx.get("catatan", ""),
-         tx["tanggal"], tx.get("waktu", ""), tx.get("sumber", "teks")))
+         tx["tanggal"], tx.get("waktu", ""), tx.get("sumber", "teks"), tx.get("dompet", "")))
     return get_tx(cur.lastrowid)
 
 
 def get_tx(tx_id):
-    row = connect().execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
+    row = connect().execute("SELECT * FROM transactions WHERE id=? AND deleted_at IS NULL", (tx_id,)).fetchone()
     return dict(row) if row else None
 
 
@@ -128,18 +144,56 @@ def update_tx(tx_id, patch):
     if cols:
         sets = ", ".join(c + "=?" for c in cols)
         connect().execute(
-            f"UPDATE transactions SET {sets}, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+            f"UPDATE transactions SET {sets}, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND deleted_at IS NULL",
             [patch[c] for c in cols] + [tx_id])
     return get_tx(tx_id)
 
 
 def delete_tx(tx_id):
-    return connect().execute("DELETE FROM transactions WHERE id=?", (tx_id,)).rowcount == 1
+    return connect().execute(
+        "UPDATE transactions SET deleted_at=datetime('now') WHERE id=? AND deleted_at IS NULL",
+        (tx_id,)).rowcount == 1
+
+
+def restore_tx(tx_id):
+    return connect().execute(
+        "UPDATE transactions SET deleted_at=NULL WHERE id=? AND deleted_at >= datetime('now','-30 days')",
+        (tx_id,)).rowcount == 1
+
+
+def list_trash():
+    return [dict(r) for r in connect().execute(
+        "SELECT * FROM transactions WHERE deleted_at >= datetime('now','-30 days') ORDER BY deleted_at DESC, id DESC")]
+
+
+def clean_trash():
+    connect().execute("DELETE FROM transactions WHERE deleted_at < datetime('now','-30 days')")
+
+
+def wallet_totals():
+    return [dict(r) for r in connect().execute(
+        "SELECT dompet, SUM(CASE WHEN jenis='masuk' THEN jumlah ELSE -jumlah END) AS total, COUNT(*) AS n "
+        "FROM transactions WHERE deleted_at IS NULL GROUP BY dompet ORDER BY dompet COLLATE NOCASE")]
+
+
+def save_web_session(token_hash, expires_at):
+    con = connect()
+    con.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (int(time.time()),))
+    con.execute("INSERT INTO web_sessions VALUES (?,?)", (token_hash, expires_at))
+
+
+def web_session_valid(token_hash):
+    return connect().execute("SELECT 1 FROM web_sessions WHERE token_hash=? AND expires_at>?",
+                             (token_hash, int(time.time()))).fetchone() is not None
+
+
+def delete_web_session(token_hash):
+    connect().execute("DELETE FROM web_sessions WHERE token_hash=?", (token_hash,))
 
 
 def list_tx(frm, to):
     rows = connect().execute(
-        "SELECT * FROM transactions WHERE tanggal BETWEEN ? AND ? ORDER BY tanggal DESC, waktu DESC, id DESC", (frm, to))
+        "SELECT * FROM transactions WHERE deleted_at IS NULL AND tanggal BETWEEN ? AND ? ORDER BY tanggal DESC, waktu DESC, id DESC", (frm, to))
     return [dict(r) for r in rows]
 
 
@@ -148,10 +202,10 @@ def summary(frm, to):
     con = connect()
     by_cat = con.execute(
         "SELECT jenis, kategori, subkategori, SUM(jumlah) AS total, COUNT(*) AS n FROM transactions "
-        "WHERE tanggal BETWEEN ? AND ? GROUP BY 1,2,3 ORDER BY total DESC", (frm, to))
+        "WHERE deleted_at IS NULL AND tanggal BETWEEN ? AND ? GROUP BY 1,2,3 ORDER BY total DESC", (frm, to))
     by_day = con.execute(
         "SELECT tanggal, jenis, SUM(jumlah) AS total FROM transactions "
-        "WHERE tanggal BETWEEN ? AND ? GROUP BY 1,2 ORDER BY 1", (frm, to))
+        "WHERE deleted_at IS NULL AND tanggal BETWEEN ? AND ? GROUP BY 1,2 ORDER BY 1", (frm, to))
     return [dict(r) for r in by_cat], [dict(r) for r in by_day]
 
 

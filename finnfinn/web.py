@@ -6,11 +6,13 @@ import logging
 import mimetypes
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
 import urllib.parse
 from datetime import date
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import bot, config, db, report, tg
@@ -28,6 +30,15 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+GUFINN_CSP = (
+    "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; "
+    "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+WEB_COOKIE = "__Host-gufinn"
+WEB_SESSION_SECONDS = 7 * 86400
+
 TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".gz": "application/gzip"}
 BODY_MAX = 65536
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -88,6 +99,9 @@ def _tx_error(tx, leaves):
         return "jumlah harus 1 – 100.000.000.000"
     if not isinstance(tx.get("catatan", ""), str) or len(tx.get("catatan", "")) > 80:
         return "catatan maks 80 karakter"
+    wallet = tx.get("dompet", "")
+    if not isinstance(wallet, str) or len(wallet) > 40 or any(ord(c) < 32 for c in wallet):
+        return "nama dompet maks 40 karakter"
     try:
         if not isinstance(tx.get("tanggal"), str) or not DATE_RE.fullmatch(tx["tanggal"]):
             raise ValueError
@@ -132,31 +146,35 @@ class Handler(BaseHTTPRequestHandler):
         super().finish()
         db.close()  # one thread per request: don't leave the connection to GC
 
-    def _send(self, code, body, ctype, cache=None):
+    def _send(self, code, body, ctype, cache=None, *, cookie=None, gufinn=False):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         if cache:
             self.send_header("Cache-Control", cache)
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
         for k, v in HEADERS.items():
-            self.send_header(k, v)
+            self.send_header(k, GUFINN_CSP if gufinn and k == "Content-Security-Policy" else v)
+        if gufinn:
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, code, obj):
-        self._send(code, json.dumps(obj).encode(), "application/json")
+    def _json(self, code, obj, *, cookie=None):
+        self._send(code, json.dumps(obj).encode(), "application/json", "no-store", cookie=cookie)
 
     def _static(self, rel):
         path = os.path.normpath(os.path.join(WEB_DIR, urllib.parse.unquote(rel)))
         if not path.startswith(WEB_DIR + os.sep) or not os.path.isfile(path):
             return self._json(404, {"error": "tidak ditemukan"})
         ext = os.path.splitext(path)[1].lower()
-        cache = "public,max-age=31536000,immutable" if ext == ".gz" else "no-cache" if ext in (".html", ".js") else None
+        cache = "public,max-age=31536000,immutable" if ext == ".gz" else "no-cache"
         with open(path, "rb") as f:
             body = f.read()
-        if rel == "index.html":
+        if rel in ("index.html", "gufinn.html"):
             body = body.replace(b"__V__", BOOT.encode())
-        self._send(200, body, TYPES.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream", cache)
+        self._send(200, body, TYPES.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream", cache, gufinn=rel == "gufinn.html")
 
     def _healthz(self):
         try:
@@ -179,11 +197,61 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "tidak ada foto"})
         self._send(200, data, "image/jpeg", "private, max-age=3600")
 
+    def _web_cookie_hash(self):
+        try:
+            item = SimpleCookie(self.headers.get("Cookie", "")).get(WEB_COOKIE)
+        except CookieError:
+            return None
+        if not item or not config.GUFINN_ACCESS_HASH or not re.fullmatch(r"[A-Za-z0-9_-]{43}", item.value):
+            return None
+        return self._session_hash(item.value)
+
+    @staticmethod
+    def _session_hash(token):
+        return hmac.new(config.GUFINN_ACCESS_HASH.encode(), token.encode(), hashlib.sha256).hexdigest()
+
+    def _same_origin(self):
+        origin = self.headers.get("Origin", "")
+        return bool(origin) and origin == config.GUFINN_ORIGIN
+
+    def _web_session(self, path):
+        if self.command != "POST":
+            return self._json(404, {"error": "tidak ditemukan"})
+        if not self._same_origin() or self.headers.get_content_type() != "application/json":
+            return self._json(403, {"error": "Permintaan harus berasal dari Gufinn."})
+        flags = "Path=/; Secure; HttpOnly; SameSite=Strict"
+        if path == "/api/web/logout":
+            token_hash = self._web_cookie_hash()
+            if token_hash:
+                db.delete_web_session(token_hash)
+            return self._json(200, {"ok": True}, cookie=f"{WEB_COOKIE}=; Max-Age=0; {flags}")
+        if not re.fullmatch(r"[0-9a-f]{64}", config.GUFINN_ACCESS_HASH):
+            return self._json(503, {"error": "Akses web belum disiapkan."})
+        ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[-1].strip()
+        if not _allow(("web-login", ip), 8):
+            return self._json(429, {"error": "Terlalu banyak percobaan. Coba lagi sebentar."})
+        body = self._body()
+        if body is None:
+            return
+        key = body.get("key") if isinstance(body, dict) else None
+        if not isinstance(key, str) or len(key) > 128 or not hmac.compare_digest(
+            hashlib.sha256(key.encode()).hexdigest(), config.GUFINN_ACCESS_HASH
+        ):
+            return self._json(401, {"error": "Kunci akses salah."})
+        token = secrets.token_urlsafe(32)
+        db.save_web_session(self._session_hash(token), int(time.time()) + WEB_SESSION_SECONDS)
+        self._json(200, {"ok": True}, cookie=f"{WEB_COOKIE}={token}; Max-Age={WEB_SESSION_SECONDS}; {flags}")
+
     def _user(self):
         """Authenticated Telegram user dict, or None after the 401/429 response was sent."""
         auth = self.headers.get("Authorization", "")
         if auth.startswith("tma ") and auth[4:].strip():
             u = validate_init_data(auth[4:].strip(), config.BOT_TOKEN)
+        elif not auth and (token_hash := self._web_cookie_hash()) and db.web_session_valid(token_hash):
+            if self.command not in ("GET", "HEAD") and not self._same_origin():
+                self._json(403, {"error": "Permintaan harus berasal dari Gufinn."})
+                return None
+            u = {"id": config.FIRST_OWNER or 0, "first_name": config.GUFINN_OWNER_NAME, "web_owner": True}
         elif config.DEV_NO_AUTH and dev_bypass_allowed(self.client_address[0], self.headers.get("Host", "")):
             u = {"id": config.FIRST_OWNER or 0, "first_name": "Dev"}
         else:
@@ -217,10 +285,12 @@ class Handler(BaseHTTPRequestHandler):
         return {} if body is None else body
 
     def _api(self, method, path, query):
+        if path in ("/api/web/login", "/api/web/logout"):
+            return self._web_session(path)
         u = self._user()
         if u is None:
             return
-        owner = u["id"] in config.OWNER_IDS
+        owner = u.get("web_owner", False) or u["id"] in config.OWNER_IDS
         if path == "/api/me" and method == "GET":
             return self._json(200, {"mode": "owner" if owner else "guest", "nama": u.get("first_name", ""), "tg_id": u["id"]})
         if path == "/api/remind" and method == "POST":
@@ -234,9 +304,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True})
             return self._json(200, {"ok": True} if db.guest_set_remind(u["id"], True) else {"ok": False, "reason": "start"})
         if path == "/api/avatar" and method == "GET":
-            return self._avatar(u["id"])
+            return self._json(404, {"error": "tidak ada foto"}) if u.get("web_owner") else self._avatar(u["id"])
         if not owner:
             return self._json(403, {"error": "khusus owner"})
+        if path == "/api/wallets" and method == "GET":
+            return self._json(200, db.wallet_totals())
+        if path == "/api/trash" and method == "GET":
+            return self._json(200, db.list_trash())
+        if method == "POST" and (restore := re.fullmatch(r"/api/trash/([0-9]{1,19})/restore", path)):
+            tx_id = int(restore[1])
+            if tx_id <= 2**63 - 1 and db.restore_tx(tx_id):
+                return self._json(200, {"ok": True})
+            return self._json(404, {"error": "Catatan tidak tersedia."})
         if path == "/api/tx" and method == "GET":
             frm, to = query.get("from", [""])[0], query.get("to", [""])[0]
             try:
@@ -256,6 +335,7 @@ class Handler(BaseHTTPRequestHandler):
             err = _tx_error(body, leaves)
             if err:
                 return self._json(400, {"error": err})
+            body["dompet"] = body.get("dompet", "").strip()
             body["sumber"] = "struk" if body.get("sumber") == "struk" else "app"
             return self._json(201, db.add_tx(body))
         if path.startswith("/api/tx/") and method in ("PUT", "DELETE"):
@@ -278,7 +358,10 @@ class Handler(BaseHTTPRequestHandler):
             err = _tx_error({**cur, **patch}, leaves)
             if err:
                 return self._json(400, {"error": err})
-            return self._json(200, db.update_tx(tx_id, patch))
+            if "dompet" in patch:
+                patch["dompet"] = patch["dompet"].strip()
+            updated = db.update_tx(tx_id, patch)
+            return self._json(200, updated) if updated else self._json(404, {"error": "tidak ditemukan"})
         if path == "/api/categories" and method == "GET":
             return self._json(200, db.categories())
         if path == "/api/categories" and method == "PUT":
@@ -306,6 +389,8 @@ class Handler(BaseHTTPRequestHandler):
             self._healthz()
         elif path == "/":
             self._static("index.html")
+        elif path in ("/gufinn", "/gufinn/"):
+            self._static("gufinn.html")
         elif path.startswith("/static/"):
             self._static(path[8:])
         else:

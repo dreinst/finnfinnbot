@@ -1,3 +1,4 @@
+import hashlib
 import http.client
 import json
 import os
@@ -5,6 +6,7 @@ import socket
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import ThreadingHTTPServer
 
 from finnfinn import config, db, tg, web
@@ -21,7 +23,7 @@ class WebTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         db.init(os.path.join(cls.tmp.name, "t.db"))
-        cls.saved = {k: getattr(config, k) for k in ("BOT_TOKEN", "OWNER_IDS", "FIRST_OWNER", "DEV_NO_AUTH")}
+        cls.saved = {k: getattr(config, k) for k in ("BOT_TOKEN", "OWNER_IDS", "FIRST_OWNER", "DEV_NO_AUTH", "GUFINN_ACCESS_HASH", "GUFINN_ORIGIN")}
         config.BOT_TOKEN, config.OWNER_IDS, config.FIRST_OWNER, config.DEV_NO_AUTH = TOKEN, {OWNER}, OWNER, False
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
         cls.srv.daemon_threads = True
@@ -45,7 +47,7 @@ class WebTest(unittest.TestCase):
             db.connect().execute("DELETE FROM " + t)
         db.seed()
 
-    def req(self, method, path, body=None, auth=None, host=None, raw=None, xff=None):
+    def req(self, method, path, body=None, auth=None, host=None, raw=None, xff=None, cookie=None, origin=None):
         con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         headers = {}
         if auth:
@@ -54,6 +56,10 @@ class WebTest(unittest.TestCase):
             headers["Host"] = host
         if xff:
             headers["X-Forwarded-For"] = xff
+        if cookie:
+            headers["Cookie"] = cookie
+        if origin:
+            headers["Origin"] = origin
         data = raw
         if body is not None:
             data = json.dumps(body).encode()
@@ -227,6 +233,39 @@ class WebTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.req("GET", path, auth=self.owner)[0], 404)
         self.assertEqual(self.req("POST", "/")[0], 404)
+
+    def test_gufinn_web_owner_session(self):
+        origin = "https://gufinn.example"
+        with unittest.mock.patch.multiple(
+            config, GUFINN_ORIGIN=origin, GUFINN_ACCESS_HASH=hashlib.sha256(b"test-key").hexdigest()
+        ):
+            args = ("POST", "/api/web/login")
+            self.assertEqual(self.req(*args, body={"key": "test-key"})[0], 403)
+            self.assertEqual(self.req(*args, body={"key": "wrong"}, origin=origin)[0], 401)
+            status, _, headers = self.req(*args, body={"key": "test-key"}, origin=origin)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            session, *flags = headers["Set-Cookie"].split("; ")
+            self.assertTrue(session.startswith("__Host-gufinn="))
+            self.assertTrue({"Path=/", "Secure", "HttpOnly", "SameSite=Strict"}.issubset(flags))
+            self.assertEqual(self.req("GET", "/api/me", cookie=session)[1]["mode"], "owner")
+            self.assertEqual(self.req("POST", "/api/tx", body=TX, cookie=session, origin="https://other.example")[0], 403)
+            self.assertEqual(self.req("POST", "/api/tx", body=TX, cookie=session, origin=origin)[0], 201)
+            self.assertEqual(self.req("POST", "/api/web/logout", body={}, cookie=session, origin=origin)[0], 200)
+            self.assertEqual(self.req("GET", "/api/me", cookie=session)[0], 401)
+
+    def test_restore_keeps_wallet_and_excludes_trash_from_totals(self):
+        st, tx, _ = self.req("POST", "/api/tx", body={**TX, "dompet": "GoPay"}, auth=self.owner)
+        self.assertEqual(st, 201)
+        self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1], [{"dompet": "GoPay", "total": -35000, "n": 1}])
+        self.assertEqual(self.req("DELETE", f"/api/tx/{tx['id']}", auth=self.owner)[0], 200)
+        self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1], [])
+        self.assertEqual(self.req("GET", "/api/trash", auth=self.owner)[1][0]["id"], tx["id"])
+        route = f"/api/trash/{tx['id']}/restore"
+        self.assertEqual(self.req("POST", route, auth=self.guest)[0], 403)
+        self.assertEqual(self.req("POST", route, auth=self.owner)[0], 200)
+        self.assertEqual(self.req("POST", route, auth=self.owner)[0], 404)
+        self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1][0]["total"], -35000)
 
     def test_healthz(self):
         st, body, _ = self.req("GET", "/healthz")

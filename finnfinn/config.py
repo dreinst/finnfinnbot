@@ -11,4 +11,7 @@ PORT = int(os.environ.get("PORT", "8080"))
 OCR_ENABLED = os.environ.get("OCR", "on").lower() not in ("off", "0", "false", "no")
 BACKUP_TO_TELEGRAM = os.environ.get("BACKUP_TO_TELEGRAM", "0") == "1"
 DEV_NO_AUTH = os.environ.get("DEV_NO_AUTH", "0") == "1"
+GUFINN_ACCESS_HASH = os.environ.get("GUFINN_ACCESS_HASH", "")
+GUFINN_ORIGIN = os.environ.get("GUFINN_ORIGIN", WEBAPP_URL).rstrip("/")
+GUFINN_OWNER_NAME = os.environ.get("GUFINN_OWNER_NAME", "Pemilik")
 WIB = ZoneInfo("Asia/Jakarta")

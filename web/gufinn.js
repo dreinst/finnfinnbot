@@ -1,0 +1,471 @@
+import { api, ServerStore } from './store.js';
+import { parseAmount, parseText } from './parse.js';
+import { scanReceipt, stopOcr } from './ocr.js';
+
+const store = new ServerStore();
+const $ = (id) => document.getElementById(id);
+const dialog = $('dialog');
+const content = $('dialog-content');
+const formatter = new Intl.NumberFormat('id-ID');
+const dateFormatter = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const jakarta = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' });
+const tabs = ['beranda', 'arus-kas', 'dompet', 'laporan'];
+const state = { user: null, view: '', month: '', period: 'a-month', cats: [], wallets: [], index: new Map(), draw: 0 };
+let receiptUrl = '', draft = null, pending = false, toastTimer;
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+const rp = (amount) => `Rp ${formatter.format(Math.abs(amount))}`;
+const signed = (amount) => (amount < 0 ? '−' : amount > 0 ? '+' : '') + rp(amount);
+const iso = (date) => date.toISOString().slice(0, 10);
+const localDate = () => {
+  const parts = Object.fromEntries(jakarta.formatToParts().map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
+const humanDate = (date) => dateFormatter.format(new Date(date + 'T00:00:00Z'));
+const monthLabel = (month) => new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  .format(new Date(month + '-01T00:00:00Z'));
+const net = (tx) => tx.jenis === 'masuk' ? tx.jumlah : -tx.jumlah;
+function monthEnd(month) {
+  const [year, numberedMonth] = month.split('-').map(Number);
+  return iso(new Date(Date.UTC(year, numberedMonth, 0)));
+}
+function totals(items) {
+  return items.reduce((result, tx) => {
+    result[tx.jenis] += tx.jumlah;
+    return result;
+  }, { masuk: 0, keluar: 0 });
+}
+function notify(message) {
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3400);
+}
+function fail(error) {
+  if (error.status === 401) {
+    state.user = null;
+    state.draw++;
+    if (dialog.open) dialog.close();
+    $('app').hidden = true;
+    $('login').hidden = false;
+    return notify('Sesi berakhir. Masuk kembali untuk melanjutkan.');
+  }
+  notify(error.message || 'Terjadi kesalahan.');
+}
+function open(title, markup) {
+  $('dialog-title').textContent = title;
+  content.innerHTML = markup;
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+}
+function close() { if (dialog.open && !pending) dialog.close(); }
+$('close').onclick = close;
+dialog.addEventListener('cancel', (event) => { if (pending) event.preventDefault(); });
+dialog.addEventListener('close', () => {
+  if (dialog.open) return;
+  draft = null;
+  if (receiptUrl) URL.revokeObjectURL(receiptUrl);
+  receiptUrl = '';
+  content.replaceChildren();
+  stopOcr();
+});
+
+function row(tx) {
+  return `<li class="row-item"><button type="button" class="row-button spread" data-tx="${tx.id}">
+    <span class="compact"><strong>${esc(tx.catatan || tx.subkategori)}</strong>
+      <small>${esc([tx.kategori, tx.dompet, tx.waktu].filter(Boolean).join(' · '))}</small></span>
+    <span class="value ${tx.jenis === 'masuk' ? 'income' : ''}">${signed(net(tx))}</span></button></li>`;
+}
+function items(list, empty = 'Belum ada catatan.') {
+  return list.length ? `<ul class="card item-list">${list.map(row).join('')}</ul>` : `<p class="card muted">${empty}</p>`;
+}
+function amounts(total) {
+  return `<div class="summary"><div class="compact"><small>Masuk</small><strong class="income">+${rp(total.masuk)}</strong></div>
+    <div class="compact"><small>Keluar</small><strong>−${rp(total.keluar)}</strong></div></div>`;
+}
+function heading(name, subtitle) {
+  return `<div class="grid"><h1>${name}</h1>${subtitle ? `<p class="muted">${subtitle}</p>` : ''}</div>`;
+}
+function home(rows) {
+  const t = totals(rows);
+  const diff = t.masuk - t.keluar;
+  return `<div class="stack">
+    ${heading('Halo, ' + esc(state.user.nama || 'Pemilik'), monthLabel(state.month))}
+    <section class="hero card grid"><h2>Selisih bulan ini</h2><p class="amount">${diff < 0 ? '−' : ''}${rp(diff)}</p>${amounts(t)}</section>
+    <div class="spread"><h2>Transaksi terbaru</h2><a class="quiet" href="#arus-kas">Lihat semua</a></div>
+    ${items(rows.slice(0, 5))}
+    <section class="card spread"><p class="connection"><span></span> WhatsApp belum terhubung</p>
+      <button type="button" class="quiet" data-whatsapp>Detail</button></section>
+  </div>`;
+}
+function cash(rows, selected = '') {
+  const q = selected.trim().toLocaleLowerCase('id-ID');
+  const days = new Map();
+  for (const tx of rows) {
+    if (q && ![tx.catatan, tx.kategori, tx.dompet, String(tx.jumlah)].some((value) => String(value || '').toLocaleLowerCase('id-ID').includes(q))) continue;
+    if (!days.has(tx.tanggal)) days.set(tx.tanggal, []);
+    days.get(tx.tanggal).push(tx);
+  }
+  $('cash-list').innerHTML = days.size ? Array.from(days, ([day, txs]) =>
+    `<section class="grid"><div class="spread"><h3>${humanDate(day)}</h3><small>${signed(txs.reduce((s, tx) => s + net(tx), 0))}</small></div>${items(txs)}</section>`
+  ).join('') : '<p class="card muted">Tidak ada transaksi yang cocok.</p>';
+}
+function monthInput() {
+  return `<label>Periode<input id="month" type="month" value="${esc(state.month)}"></label>`;
+}
+function wallets(data) {
+  return `<div class="stack">${heading('Dompet', 'Jumlah bersih dari semua transaksi tercatat, tanpa saldo awal.')}
+    ${data.length ? `<section class="card grid">${data.map((w) => `<div class="spread"><div class="compact">
+    <h3>${esc(w.dompet || 'Belum dipilih')}</h3><small>${w.n} transaksi</small></div>
+    <strong class="value ${w.total > 0 ? 'income' : ''}">${signed(w.total)}</strong></div>`).join('')}</section>`
+    : '<p class="card muted">Nama dompet akan muncul setelah dipakai untuk mencatat.</p>'}</div>`;
+}
+function report(rows) {
+  const t = totals(rows);
+  const groups = new Map();
+  const categories = new Map();
+  const now = localDate();
+  const week = Math.floor((Number(now.slice(8)) - 1) / 7);
+  const year = state.month.slice(0, 4);
+  const monthMode = state.period === 'a-month';
+  const keys = monthMode
+    ? Array.from({ length: Math.ceil(Number(monthEnd(state.month).slice(8)) / 7) }, (_, i) => String(i * 7 + 1))
+    : Array.from({ length: now.startsWith(year) ? Number(now.slice(5, 7)) : 12 }, (_, i) => String(i + 1));
+  for (const tx of rows) {
+    if (tx.jenis !== 'keluar') continue;
+    const key = monthMode ? 1 + Math.floor((Number(tx.tanggal.slice(8)) - 1) / 7) * 7 : Number(tx.tanggal.slice(5, 7));
+    groups.set(String(key), (groups.get(String(key)) || 0) + tx.jumlah);
+    categories.set(tx.kategori, (categories.get(tx.kategori) || 0) + tx.jumlah);
+  }
+  const max = Math.max(1, ...groups.values());
+  const high = monthMode ? (now.startsWith(state.month) ? String(1 + 7 * week) : '') : (now.startsWith(year) ? String(Number(now.slice(5, 7))) : '');
+  return `<div class="stack">${heading('Laporan')}
+    <div class="actions">${monthInput()}<label>Kelompok<select id="period">
+      <option value="a-month" ${monthMode ? 'selected' : ''}>Bulan</option><option value="a-year" ${monthMode ? '' : 'selected'}>Tahun</option></select></label></div>
+    <section class="hero card grid"><h2>${monthMode ? monthLabel(state.month) : year}</h2>${amounts(t)}</section>
+    <section class="card grid"><h2>Pengeluaran per ${monthMode ? 'minggu' : 'bulan'}</h2>
+      <div class="chart">${keys.map((key) => {
+        const amount = groups.get(key) || 0;
+        const name = monthMode ? key : new Intl.DateTimeFormat('id-ID', { month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2000, Number(key) - 1, 1)));
+        return `<div class="bar-group" title="${esc(name)}: ${rp(amount)}"><div class="bar-track"><div aria-hidden="true" class="bar ${key === high ? 'current' : ''}" style="height:${Math.max(amount ? 4 : 0, 100 * amount / max)}%"></div></div><small>${esc(name)}</small><span class="sr-only">${rp(amount)}</span></div>`;
+      }).join('')}</div></section>
+    <section class="card grid"><h2>Per kategori</h2>${categories.size ? [...categories].sort((a,b) => b[1]-a[1]).map(([name, amount]) =>
+      `<div class="spread"><span>${esc(name)}</span><strong class="value">${rp(amount)}</strong></div>`).join('') : '<p class="muted">Belum ada pengeluaran pada periode ini.</p>'}</section>
+  </div>`;
+}
+async function render() {
+  if (!state.user) return;
+  const current = ++state.draw;
+  const hash = location.hash.slice(1);
+  state.view = tabs.includes(hash) ? hash : 'beranda';
+  const view = state.view;
+  const slot = $('view');
+  slot.setAttribute('aria-busy', 'true');
+  for (const link of document.querySelectorAll('[data-tab]')) {
+    if (link.dataset.tab === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  slot.innerHTML = '<p class="muted" role="status">Memuat catatan…</p>';
+  try {
+    if (view === 'dompet') {
+      const data = await api('GET', '/api/wallets');
+      if (current !== state.draw) return;
+      state.wallets = data;
+      slot.innerHTML = wallets(data);
+      return;
+    }
+    if (view === 'beranda') state.month = localDate().slice(0, 7);
+    const yearly = view === 'laporan' && state.period === 'a-year';
+    const year = state.month.slice(0, 4);
+    const rows = await store.list(yearly ? year + '-01-01' : state.month + '-01', yearly ? year + '-12-31' : monthEnd(state.month));
+    if (current !== state.draw) return;
+    state.index = new Map(rows.map((tx) => [String(tx.id), tx]));
+    if (view === 'beranda') slot.innerHTML = home(rows);
+    if (view === 'laporan') slot.innerHTML = report(rows);
+    if (view === 'arus-kas') {
+      slot.innerHTML = `<div class="stack">${heading('Arus Kas')}<div class="grid">${monthInput()}
+        <label>Cari transaksi<input id="search" type="search" placeholder="Nama, kategori, atau jumlah"></label></div>
+        <section class="card">${amounts(totals(rows))}</section><div id="cash-list" class="stack"></div></div>`;
+      cash(rows);
+      $('search').oninput = (e) => cash(rows, e.target.value);
+    }
+    const month = $('month');
+    if (month) month.onchange = (e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) { state.month = e.target.value; render(); } };
+    if ($('period')) $('period').onchange = (e) => { state.period = e.target.value; render(); };
+  } catch (error) {
+    if (current !== state.draw) return;
+    slot.innerHTML = '<p class="card muted">Catatan belum dapat dimuat. Muat ulang halaman untuk mencoba kembali.</p>';
+    fail(error);
+  } finally {
+    if (current === state.draw) slot.removeAttribute('aria-busy');
+  }
+}
+
+function categoryChoices(jenis, current) {
+  return state.cats.filter((c) => c.jenis === jenis && (c.aktif || c.id === current));
+}
+function categoryId(tx) {
+  return state.cats.find((c) => c.jenis === tx.jenis && c.kategori === tx.kategori && c.subkategori === tx.subkategori)?.id || '';
+}
+function syncWallets() {
+  $('wallet-options').replaceChildren(...state.wallets.filter((w) => w.dompet).map((w) => {
+    const option = document.createElement('option');
+    option.value = w.dompet;
+    return option;
+  }));
+}
+function editDraft() {
+  const { tx, old } = draft;
+  syncWallets();
+  open(old ? 'Ubah transaksi' : 'Ketik jumlah', `<form id="entry" class="grid">
+    <div class="actions"><label>Jenis<select name="jenis"><option value="keluar">Pengeluaran</option><option value="masuk">Pemasukan</option></select></label>
+      <label>Nominal<input inputmode="numeric" name="jumlah" placeholder="Rp 0" value="${tx.jumlah ? formatter.format(tx.jumlah) : ''}" required></label></div>
+    <label>Catatan<input name="catatan" maxlength="80" placeholder="Contoh: Kopi Tuku" value="${esc(tx.catatan)}"></label>
+    <div class="actions"><label>Tanggal<input name="tanggal" type="date" required value="${esc(tx.tanggal)}"></label>
+      <label>Waktu<input type="time" name="waktu" value="${esc(tx.waktu)}"></label></div>
+    <label>Kategori<select name="category" required></select></label>
+    <label>Dompet<input name="dompet" list="wallet-options" maxlength="40" placeholder="Contoh: GoPay" value="${esc(tx.dompet)}"></label>
+    <button class="primary" type="submit">Lanjut</button>
+    ${old ? '<button class="danger-button" id="remove" type="button">Pindahkan ke Sampah</button>' : ''}
+    <p id="entry-error" class="message" role="status" hidden></p>
+  </form>`);
+  const form = $('entry');
+  const fields = form.elements;
+  fields.jenis.value = tx.jenis;
+  const category = fields.category;
+  const populate = (selected) => {
+    category.innerHTML = '<option value="">Pilih kategori</option>' + categoryChoices(fields.jenis.value, selected)
+      .map((c) => `<option value="${c.id}">${esc(c.kategori)} · ${esc(c.subkategori)}</option>`).join('');
+    category.value = selected || '';
+  };
+  populate(categoryId(tx));
+  fields.jenis.onchange = () => populate('');
+  const readEntry = () => {
+    const rawAmount = fields.jumlah.value.trim();
+    const parsed = parseAmount(rawAmount);
+    const c = state.cats.find((item) => String(item.id) === category.value);
+    const amount = parsed?.jumlah;
+    if (!amount || !Number.isSafeInteger(amount) || amount > 100_000_000_000 || parsed.multiple || parsed.ambiguous || !c) {
+      $('entry-error').textContent = 'Periksa nominal dan pilih kategori.';
+      $('entry-error').hidden = false;
+      return false;
+    }
+    Object.assign(draft.tx, {
+      jenis: fields.jenis.value, jumlah: amount, catatan: fields.catatan.value.trim(), tanggal: fields.tanggal.value, waktu: fields.waktu.value,
+      kategori: c.kategori, subkategori: c.subkategori, dompet: fields.dompet.value.trim()
+    });
+    return true;
+  };
+  form.onsubmit = (e) => { e.preventDefault(); if (readEntry()) review(); };
+  if (old) $('remove').onclick = () => confirmDelete();
+}
+function newDraft(tx = {}, proof = null, old = null) {
+  draft = { tx: { jenis: 'keluar', jumlah: null, tanggal: localDate(), waktu: '', catatan: '', dompet: '', sumber: 'app', ...tx }, proof, old };
+}
+function catat() {
+  if (pending) return;
+  open('Catat', `<div class="grid"><form id="quick-entry" class="card grid">
+    <label>Tulis transaksi<input name="entry" placeholder="Contoh: kopi tuku 38rb gopay" maxlength="160" required></label>
+    <button type="submit" class="primary">Buat draf</button></form>
+    <div class="actions"><button class="secondary" type="button" id="manual">Ketik jumlah</button>
+      <button class="secondary" type="button" id="scan">Foto struk</button></div>
+    <input id="receipt-file" type="file" accept="image/*" hidden>
+    <p id="scan-status" class="muted" role="status" hidden></p>
+    <p class="connection"><span></span> WhatsApp belum terhubung</p>
+  </div>`);
+  $('manual').onclick = () => { newDraft(); editDraft(); };
+  $('quick-entry').onsubmit = (e) => {
+    e.preventDefault();
+    const proof = e.target.elements.entry.value.trim();
+    if (!proof) return;
+    const parsed = parseText(proof, localDate());
+    const words = (text) => ' ' + text.toLocaleLowerCase('id-ID').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
+    const normalizedProof = words(proof);
+    const detected = [...state.wallets.map((w) => w.dompet), 'GoPay', 'BCA', 'Tunai', 'OVO', 'DANA']
+      .filter(Boolean).sort((a, b) => b.length - a.length)
+      .find((wallet) => normalizedProof.includes(words(wallet)));
+    if (detected && parsed.catatan.toLowerCase().endsWith(' ' + detected.toLowerCase())) {
+      parsed.catatan = parsed.catatan.slice(0, -detected.length).trimEnd();
+    }
+    newDraft({ ...parsed, dompet: detected || '' }, { text: proof });
+    if (!parsed.jumlah || parsed.ambiguous || parsed.multiple || !categoryId(draft.tx)) editDraft();
+    else review();
+  };
+  $('scan').onclick = () => $('receipt-file').click();
+  $('receipt-file').onchange = async (e) => {
+    const [file] = e.target.files;
+    if (!file || pending) return;
+    pending = true;
+    const status = $('scan-status');
+    status.hidden = false;
+    status.textContent = 'Membaca struk…';
+    for (const button of content.querySelectorAll('button')) button.disabled = true;
+    try {
+      const data = await scanReceipt(file, localDate(), (msg) => { status.textContent = msg; });
+      if (receiptUrl) URL.revokeObjectURL(receiptUrl);
+      if (['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type)) receiptUrl = URL.createObjectURL(file);
+      newDraft({ ...data, sumber: 'struk' }, { receipt: true });
+      if (!data.jumlah || !categoryId(draft.tx)) editDraft();
+      else review();
+    } catch (error) {
+      status.textContent = error.message || 'Struk belum terbaca.';
+      for (const button of content.querySelectorAll('button')) button.disabled = false;
+    } finally {
+      pending = false;
+      await stopOcr();
+    }
+  };
+}
+function review() {
+  const { tx, proof } = draft;
+  open('Cek draf', `<div class="grid">
+    <section class="card grid"><small>${tx.jenis === 'masuk' ? 'Pemasukan' : 'Pengeluaran'}</small>
+      <p class="amount">${rp(tx.jumlah)}</p><h3>${esc(tx.catatan || tx.subkategori)}</h3>
+      <small>${esc([humanDate(tx.tanggal), tx.waktu].filter(Boolean).join(', '))}</small></section>
+    ${proof ? `<section class="card grid"><h3>${proof.receipt ? 'Bukti dari foto struk' : 'Catatan dari web'}</h3>
+      ${proof.receipt && receiptUrl ? `<details><summary>Lihat foto struk</summary><img class="receipt" alt="Foto struk yang kamu pilih" src="${esc(receiptUrl)}"></details>` : ''}
+      ${proof.text ? `<p class="proof">${esc(proof.text)}</p>` : ''}</section>` : ''}
+    <div class="spread"><h2>Kategori dan dompet</h2><span class="check">Cek lagi</span></div>
+    <section class="card grid">
+      <div class="spread"><span class="muted">Kategori</span><strong>${esc(tx.kategori)}</strong></div>
+      <small>${esc(tx.subkategori)}</small>
+      <div class="spread"><span class="muted">Dompet</span><strong>${esc(tx.dompet || 'Belum dipilih')}</strong></div>
+    </section>
+    <button id="save" class="primary" type="button">Simpan</button>
+    <div class="actions"><button id="edit" class="secondary" type="button">Ubah</button>
+      <button id="discard" class="danger-button" type="button">Buang draf</button></div>
+    <small>Catatan baru berubah setelah kamu menekan Simpan.</small></div>`);
+  $('edit').onclick = editDraft;
+  $('discard').onclick = close;
+  $('save').onclick = saveDraft;
+}
+async function saveDraft() {
+  if (pending) return;
+  const { tx, old } = draft;
+  pending = true;
+  const button = $('save');
+  button.disabled = true;
+  try {
+    const saved = old ? await store.update(old.id, tx) : await store.add(tx);
+    open('Tersimpan', `<div class="grid"><section class="hero card grid"><p class="amount">${signed(net(saved))}</p>
+      <p>${esc(saved.catatan || saved.subkategori)}</p></section>
+      <button class="primary" id="finish" type="button">Kembali ke ${state.view === 'beranda' ? 'Beranda' : 'daftar'}</button>
+      <button class="secondary" id="undo" type="button">Urungkan</button></div>`);
+    $('finish').onclick = close;
+    $('undo').onclick = async (e) => {
+      if (pending) return;
+      pending = true;
+      e.target.disabled = true;
+      try {
+        if (old) await store.update(old.id, old);
+        else await store.remove(saved.id);
+        dialog.close();
+        notify('Perubahan diurungkan.');
+        render();
+      } catch (error) { fail(error); }
+      finally { pending = false; e.target.disabled = false; }
+    };
+    api('GET', '/api/wallets').then((data) => { state.wallets = data; }).catch(() => {});
+    render();
+  } catch (error) {
+    fail(error);
+  } finally {
+    pending = false;
+    button.disabled = false;
+  }
+}
+function confirmDelete() {
+  const tx = draft.old;
+  open('Pindahkan ke Sampah', `<div class="grid"><p>${esc(tx.catatan || tx.subkategori)} bisa dipulihkan selama 30 hari.</p>
+    <button id="confirm-delete" class="danger-button" type="button">Pindahkan ke Sampah</button>
+    <button id="cancel-delete" class="secondary" type="button">Batal</button></div>`);
+  $('cancel-delete').onclick = editDraft;
+  $('confirm-delete').onclick = async (e) => {
+    if (pending) return;
+    pending = true;
+    e.target.disabled = true;
+    try {
+      await store.remove(tx.id);
+      dialog.close();
+      notify('Catatan dipindahkan ke Sampah.');
+      render();
+    } catch (error) { fail(error); }
+    finally { pending = false; e.target.disabled = false; }
+  };
+}
+function whatsapp() {
+  open('WhatsApp', '<div class="card grid"><p class="connection"><span></span> Belum terhubung</p><p class="muted">Nomor Gufinn belum ditambahkan. Kamu bisa masuk, mencatat, dan melihat laporan langsung di web.</p></div>');
+}
+async function trash() {
+  open('Sampah', '<p class="muted" role="status">Memuat…</p>');
+  try {
+    const rows = await api('GET', '/api/trash');
+    if (!dialog.open || $('dialog-title').textContent !== 'Sampah') return;
+    content.innerHTML = rows.length ? `<div class="card grid">${rows.map((tx) => `<div class="spread"><div class="compact">
+      <strong>${esc(tx.catatan || tx.subkategori)}</strong><small>${rp(tx.jumlah)} · ${humanDate(tx.tanggal)}</small></div>
+      <button type="button" data-restore="${tx.id}" class="secondary">Pulihkan</button></div>`).join('')}</div>` : '<p class="card muted">Sampah kosong.</p>';
+  } catch (error) { fail(error); }
+}
+function privacy() {
+  open('Privasi dan data', `<div class="grid"><section class="card grid">
+    <div class="compact"><h3>Catatan</h3><p class="muted">Disimpan di server Gufinn milikmu.</p></div>
+    <div class="compact"><h3>Foto struk</h3><p class="muted">Dibaca di perangkatmu. Gufinn menyimpan catatannya saja.</p></div>
+    <div class="compact"><h3>Cadangan</h3><p class="muted">Dicadangkan setiap hari. Server menyimpan 14 cadangan terbaru.</p></div>
+    <div class="compact"><h3>Statistik penggunaan</h3><p class="muted">Mati.</p></div>
+    </section><button type="button" class="secondary" data-whatsapp>Koneksi WhatsApp</button>
+    <button type="button" class="secondary" id="trash">Sampah</button>
+    <button type="button" class="quiet" id="logout">Keluar</button></div>`);
+  $('trash').onclick = trash;
+  $('logout').onclick = async () => {
+    try { await api('POST', '/api/web/logout', {}); location.reload(); }
+    catch (error) { fail(error); }
+  };
+}
+async function enter() {
+  state.user = await api('GET', '/api/me');
+  if (state.user.mode !== 'owner') throw new Error('Akses web khusus pemilik.');
+  [state.cats, state.wallets] = await Promise.all([store.categories(), api('GET', '/api/wallets')]);
+  state.month = localDate().slice(0, 7);
+  $('login').hidden = true;
+  $('app').hidden = false;
+  render();
+}
+$('login-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const button = form.querySelector('button');
+  button.disabled = true;
+  $('login-error').hidden = true;
+  try {
+    await api('POST', '/api/web/login', { key: form.elements.key.value.trim() });
+    form.reset();
+    await enter();
+  } catch (error) {
+    $('login-error').textContent = error.message;
+    $('login-error').hidden = false;
+  } finally { button.disabled = false; }
+};
+$('privacy').onclick = privacy;
+document.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-create]')) catat();
+  if (e.target.closest('[data-whatsapp]')) whatsapp();
+  const edit = e.target.closest('[data-tx]');
+  if (edit) {
+    const tx = state.index.get(edit.dataset.tx);
+    if (tx) { newDraft(tx, null, tx); editDraft(); }
+  }
+  const restore = e.target.closest('[data-restore]');
+  if (restore) {
+    restore.disabled = true;
+    try {
+      await api('POST', '/api/trash/' + restore.dataset.restore + '/restore', {});
+      notify('Catatan dipulihkan.');
+      trash();
+      render();
+    } catch (error) { restore.disabled = false; fail(error); }
+  }
+});
+window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
+enter().catch((error) => { if (error.status !== 401) fail(error); });

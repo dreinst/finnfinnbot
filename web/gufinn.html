@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0a0d0a">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Gufinn</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="/static/gufinn.css?v=__V__">
+  <script type="module" src="/static/gufinn.js?v=__V__"></script>
+</head>
+<body>
+  <main id="login" class="login shell">
+    <a href="/gufinn" class="wordmark">gufinn<span>.</span></a>
+    <h1>Uangmu, rapi dalam satu tempat.</h1>
+    <p class="muted">Masuk untuk membuka catatan keuanganmu.</p>
+    <form id="login-form" class="card grid">
+      <label>Kunci akses <input autofocus name="key" type="password" autocomplete="current-password" required maxlength="128"></label>
+      <button class="primary" type="submit">Masuk</button>
+      <p class="message" id="login-error" role="status" hidden></p>
+    </form>
+    <p class="connection"><span></span> WhatsApp belum terhubung</p>
+  </main>
+
+  <div id="app" class="shell" hidden>
+    <header class="app-head">
+      <a href="#beranda" class="wordmark">gufinn<span>.</span></a>
+      <button class="quiet" id="privacy" type="button">Privasi dan data</button>
+    </header>
+    <main id="view" tabindex="-1"></main>
+    <nav class="nav" aria-label="Navigasi utama">
+      <a href="#beranda" data-tab="beranda">Beranda</a>
+      <a href="#arus-kas" data-tab="arus-kas">Arus Kas</a>
+      <button class="primary nav-add" type="button" aria-label="Catat transaksi" data-create>+</button>
+      <a href="#dompet" data-tab="dompet">Dompet</a>
+      <a href="#laporan" data-tab="laporan">Laporan</a>
+    </nav>
+  </div>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <section class="dialog-inner">
+      <header class="dialog-head">
+        <button id="close" class="quiet round" type="button" aria-label="Tutup">×</button>
+        <h2 id="dialog-title"></h2>
+      </header>
+      <div id="dialog-content"></div>
+    </section>
+  </dialog>
+  <datalist id="wallet-options"></datalist>
+  <p id="toast" class="toast" role="status" hidden></p>
+  <noscript><p class="shell muted">Aktifkan JavaScript untuk memakai Gufinn.</p></noscript>
+</body>
+</html>

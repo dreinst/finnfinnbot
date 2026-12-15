@@ -18,7 +18,7 @@ export async function api(method, path, body) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(res.status, res.status === 401 ? 'Sesi Telegram kedaluwarsa. Tutup lalu buka lagi Finn Finn ya.'
+    throw new ApiError(res.status, res.status === 401 && tg?.initData ? 'Sesi Telegram kedaluwarsa. Tutup lalu buka lagi Finn Finn ya.'
       : data.error || `Server error ${res.status}`);
   }
   return data;
