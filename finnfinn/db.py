@@ -43,6 +43,32 @@ CREATE TABLE IF NOT EXISTS sent_reports (
   sent_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   PRIMARY KEY (kind, period_key)
 );
+CREATE TABLE IF NOT EXISTS receivables (
+  id INTEGER PRIMARY KEY,
+  request_id TEXT NOT NULL UNIQUE,
+  debtor TEXT NOT NULL,
+  amount INTEGER NOT NULL CHECK(amount > 0),
+  due_date TEXT,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS receivable_payments (
+  request_id TEXT PRIMARY KEY,
+  receivable_id INTEGER NOT NULL REFERENCES receivables(id),
+  amount INTEGER NOT NULL CHECK(amount > 0),
+  paid_on TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_receivable_payment ON receivable_payments(receivable_id);
+CREATE TABLE IF NOT EXISTS push_devices (
+  endpoint TEXT PRIMARY KEY,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS push_pending (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS web_sessions (
   token_hash  TEXT PRIMARY KEY,
   expires_at  INTEGER NOT NULL

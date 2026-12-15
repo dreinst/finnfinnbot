@@ -274,6 +274,33 @@ class WebTest(unittest.TestCase):
         with unittest.mock.patch.object(config, "GUFINN_TEST_UNTIL", 0):
             self.assertEqual(self.req("GET", "/gufinn-test")[0], 404)
 
+    def test_personal_receivable_partial_payment_is_idempotent(self):
+        payload = {"request_id": "11111111-1111-4111-8111-111111111111", "debtor": "Rudi",
+                   "amount": 100_000, "due_date": "2026-12-20"}
+        path = "/api/receivables"
+        self.assertEqual(self.req("GET", path)[0], 401)
+        self.assertEqual(self.req("POST", path, body=payload, auth=self.guest)[0], 403)
+        status, row, _ = self.req("POST", path, body=payload, auth=self.owner)
+        self.assertEqual((status, row["paid"]), (201, 0))
+        self.assertEqual(self.req("POST", path, body=payload, auth=self.owner)[:2], (200, row))
+        payment = f"{path}/{row['id']}/payments"
+        half = {"request_id": "22222222-2222-4222-8222-222222222222", "amount": 50_000, "paid_on": "2026-09-06"}
+        st, updated, _ = self.req("POST", payment, body=half, auth=self.owner)
+        self.assertEqual((st, updated["paid"]), (201, 50_000))
+        self.assertEqual(self.req("POST", payment, body=half, auth=self.owner)[:2], (200, updated))
+        rest = {**half, "request_id": "33333333-3333-4333-8333-333333333333"}
+        self.assertEqual(self.req("POST", payment, body={**rest, "amount": 50_001}, auth=self.owner)[0], 409)
+        self.assertEqual(self.req("POST", payment, body=rest, auth=self.owner)[1]["paid"], 100_000)
+
+    def test_push_only_accepts_provider_urls(self):
+        from finnfinn import push
+        self.assertTrue(push.valid_endpoint("https://web.push.apple.com/A"))
+        self.assertTrue(push.valid_endpoint("https://fcm.googleapis.com/fcm/send/A"))
+        for url in ("http://fcm.googleapis.com/fcm/send/A", "https://fcm.googleapis.com:443/A",
+                    "https://fcm.googleapis.com@localhost/A", "https://127.0.0.1/A",
+                    "https://web.push.apple.com.example.com/A"):
+            self.assertFalse(push.valid_endpoint(url), url)
+
     def test_healthz(self):
         st, body, _ = self.req("GET", "/healthz")
         self.assertEqual((st, body["ok"], body["db"]), (200, True, "ok"))

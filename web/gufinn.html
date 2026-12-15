@@ -7,6 +7,8 @@
   <meta name="theme-color" content="#0a0d0a">
   <meta name="robots" content="noindex,nofollow">
   <title>Gufinn</title>
+  <link rel="manifest" href="/static/gufinn.webmanifest">
+  <link rel="apple-touch-icon" href="/static/gufinn-icon-192.png">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="/static/gufinn.css?v=__V__">
   <script type="module" src="/static/gufinn.js?v=__V__"></script>
@@ -27,7 +29,10 @@
   <div id="app" class="shell" hidden>
     <header class="app-head">
       <a href="#beranda" class="wordmark">gufinn<span>.</span></a>
-      <button class="quiet" id="privacy" type="button">Privasi dan data</button>
+      <div class="flow">
+        <button class="quiet" id="notifications" type="button">Notifikasi</button>
+        <button class="quiet" id="privacy" type="button">Privasi dan data</button>
+      </div>
     </header>
     <p id="demo-banner" class="test-banner" hidden>Mode tes · data contoh tersimpan di peramban ini</p>
     <main id="view" tabindex="-1"></main>

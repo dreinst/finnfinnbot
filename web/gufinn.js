@@ -1,5 +1,6 @@
 import { api as serverApi, ServerStore } from './store.js';
 import { DemoStore } from './gufinn-demo.js';
+import { openNotifications } from './gufinn-notifications.js';
 import { forecastHistoryStart, monthForecast } from './forecast.mjs';
 import { parseAmount, parseText } from './parse.js';
 import { scanReceipt, stopOcr } from './ocr.js';
@@ -10,7 +11,7 @@ const content = $('dialog-content');
 const formatter = new Intl.NumberFormat('id-ID');
 const dateFormatter = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const jakarta = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' });
-const tabs = ['beranda', 'arus-kas', 'dompet', 'laporan'];
+const tabs = ['beranda', 'arus-kas', 'dompet', 'laporan', 'piutang'];
 const state = { user: null, view: '', month: '', period: 'a-month', cats: [], wallets: [], index: new Map(), draw: 0 };
 let receiptUrl = '', draft = null, pending = false, toastTimer;
 
@@ -141,11 +142,72 @@ function monthInput() {
 }
 function wallets(data) {
   return `<div class="stack">${heading('Dompet', 'Jumlah bersih dari semua transaksi tercatat, tanpa saldo awal.')}
+    <a class="card spread" href="#piutang"><strong>Piutang</strong><span class="muted">Lihat rincian ›</span></a>
     ${data.length ? `<section class="card grid">${data.map((w) => `<div class="spread"><div class="compact">
     <h3>${esc(w.dompet || 'Belum dipilih')}</h3><small>${w.n} transaksi</small></div>
     <strong class="value ${w.total > 0 ? 'income' : ''}">${signed(w.total)}</strong></div>`).join('')}</section>`
     : '<p class="card muted">Nama dompet akan muncul setelah dipakai untuk mencatat.</p>'}</div>`;
 }
+function receivableList(rows) {
+  const today = localDate();
+  const balance = rows.reduce((sum, row) => sum + row.amount - row.paid, 0);
+  return `<div class="stack">
+    <a class="muted" href="#dompet">‹ Dompet</a>
+    ${heading('Piutang')}
+    <section class="card hero grid"><h2>Sisa piutang</h2><p class="amount">${rp(balance)}</p></section>
+    <button class="primary" id="add-receivable" type="button">Tambah piutang</button>
+    ${rows.length ? rows.map((row) => {
+      const remaining = row.amount - row.paid;
+      const overdue = remaining > 0 && row.due_date && row.due_date < today;
+      const due = row.due_date ? `Jatuh tempo ${humanDate(row.due_date)}` : 'Tanpa tanggal jatuh tempo';
+      return `<section class="card grid">
+        <div class="spread"><h3>${esc(row.debtor)}</h3>
+          <span class="${remaining ? 'check' : 'income'}">${remaining ? overdue ? 'Lewat tempo' : row.paid ? 'Dibayar sebagian' : 'Terbuka' : 'Lunas'}</span></div>
+        <div class="spread"><span class="muted">Sisa ${rp(remaining)}</span><strong>${rp(row.amount)}</strong></div>
+        <small>${due}${row.paid ? ` · Dibayar ${rp(row.paid)}` : ''}</small>
+        ${row.note ? `<p class="muted">${esc(row.note)}</p>` : ''}
+        ${remaining ? `<button type="button" class="secondary" data-receivable-pay="${row.id}">Catat pembayaran</button>` : ''}
+      </section>`;
+    }).join('') : '<p class="card muted">Belum ada piutang pribadi.</p>'}
+  </div>`;
+}
+
+function receivableForm(row) {
+  const remaining = row ? row.amount - row.paid : 100_000_000_000;
+  open(row ? 'Catat pembayaran' : 'Tambah piutang', `<form id="receivable-form" class="grid">
+    ${row ? `<p>${esc(row.debtor)} · Sisa ${rp(remaining)}</p>`
+      : '<label>Nama peminjam<input name="debtor" required maxlength="80"></label>'}
+    <label>Nominal dalam rupiah<input name="amount" required type="number" min="1" max="${remaining}" step="1" inputmode="numeric"></label>
+    ${row ? `<label>Tanggal pembayaran<input name="paid_on" type="date" required value="${localDate()}" max="${localDate()}"></label>`
+      : '<label>Jatuh tempo<input name="due_date" type="date"></label><label>Catatan<input name="note" maxlength="160"></label>'}
+    <button type="submit" class="primary">Simpan</button>
+    <p class="message" id="receivable-error" role="status" hidden></p>
+  </form>`);
+  const requestId = crypto.randomUUID();
+  $('receivable-form').onsubmit = async (event) => {
+    event.preventDefault();
+    if (pending) return;
+    const form = event.target;
+    const button = form.querySelector('button');
+    const data = Object.fromEntries(new FormData(form));
+    pending = button.disabled = true;
+    try {
+      await api('POST', row ? `/api/receivables/${row.id}/payments` : '/api/receivables', {
+        ...data, amount: Number(data.amount), request_id: requestId
+      });
+      dialog.close();
+      notify(row ? 'Pembayaran tersimpan.' : 'Piutang tersimpan.');
+      render();
+    } catch (error) {
+      if (error.status === 401) fail(error);
+      else {
+        $('receivable-error').textContent = error.message;
+        $('receivable-error').hidden = false;
+      }
+    } finally { pending = button.disabled = false; }
+  };
+}
+
 function report(rows, forecast, showForecast) {
   const t = totals(rows);
   const groups = new Map();
@@ -189,11 +251,22 @@ async function render() {
   const slot = $('view');
   slot.setAttribute('aria-busy', 'true');
   for (const link of document.querySelectorAll('[data-tab]')) {
-    if (link.dataset.tab === view) link.setAttribute('aria-current', 'page');
+    if (link.dataset.tab === (view === 'piutang' ? 'dompet' : view)) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   slot.innerHTML = '<p class="muted" role="status">Memuat catatan…</p>';
   try {
+    if (view === 'piutang') {
+      const data = await api('GET', '/api/receivables');
+      if (current !== state.draw) return;
+      slot.innerHTML = receivableList(data);
+      $('add-receivable').onclick = () => receivableForm();
+      for (const button of slot.querySelectorAll('[data-receivable-pay]')) {
+        const row = data.find((item) => String(item.id) === button.dataset.receivablePay);
+        button.onclick = () => receivableForm(row);
+      }
+      return;
+    }
     if (view === 'dompet') {
       const data = await api('GET', '/api/wallets');
       if (current !== state.draw) return;
@@ -492,6 +565,7 @@ $('login-form').onsubmit = async (e) => {
   } finally { button.disabled = false; }
 };
 $('privacy').onclick = privacy;
+$('notifications').onclick = () => openNotifications({ open, api, notify, demo });
 document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-create]')) catat();
   if (e.target.closest('[data-whatsapp]')) whatsapp();

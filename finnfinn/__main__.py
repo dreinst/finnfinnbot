@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 
-from . import bot, config, db, report, web
+from . import bot, config, db, push, report, web
 
 log = logging.getLogger("finnfinn")
 
@@ -24,7 +24,7 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     threads = [threading.Thread(target=t, args=(stop,), daemon=True, name=n)
-               for n, t in (("report", report.loop), ("web", web.serve), ("bot", bot.poll_forever))]
+               for n, t in (("report", report.loop), ("web", web.serve), ("bot", bot.poll_forever), ("push", push.loop))]
     for t in threads:
         t.start()
     log.info("scheduler tz=Asia/Jakarta")

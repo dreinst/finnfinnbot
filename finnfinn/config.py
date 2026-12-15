@@ -14,5 +14,7 @@ DEV_NO_AUTH = os.environ.get("DEV_NO_AUTH", "0") == "1"
 GUFINN_ACCESS_HASH = os.environ.get("GUFINN_ACCESS_HASH", "")
 GUFINN_ORIGIN = os.environ.get("GUFINN_ORIGIN", WEBAPP_URL).rstrip("/")
 GUFINN_TEST_UNTIL = int(os.environ.get("GUFINN_TEST_UNTIL") or "0")
+GUFINN_PUSH_PUBLIC_KEY = os.environ.get("GUFINN_PUSH_PUBLIC_KEY", "")
+GUFINN_PUSH_PRIVATE_KEY = os.environ.get("GUFINN_PUSH_PRIVATE_KEY", "")
 GUFINN_OWNER_NAME = os.environ.get("GUFINN_OWNER_NAME", "Pemilik")
 WIB = ZoneInfo("Asia/Jakarta")

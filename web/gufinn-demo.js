@@ -24,7 +24,9 @@ function seed(today) {
     add(date(1), 'masuk', ['Gaji', 'Gaji', 'Umum', 'BCA', 7_500_000]);
     sampleExpenses.forEach((row, index) => add(date(index * 4 + 2), 'keluar', row));
   }
-  return { entries, next: entries.length + 1 };
+  return { entries, next: entries.length + 1, receivables: [
+    { id: 1, debtor: 'Rudi', amount: 700_000, paid: 200_000, due_date: today, note: 'Data contoh' }
+  ] };
 }
 
 export class DemoStore {
@@ -79,7 +81,7 @@ export class DemoStore {
     this.persist();
   }
 
-  async api(method, url) {
+  async api(method, url, body) {
     if (method === 'GET' && url === '/api/me') return { mode: 'owner', nama: 'Penguji' };
     if (method === 'GET' && url === '/api/wallets') {
       const totals = new Map();
@@ -92,6 +94,23 @@ export class DemoStore {
         totals.set(dompet, wallet);
       }
       return [...totals.values()];
+    }
+    if (method === 'GET' && url === '/api/receivables') return this.data.receivables || [];
+    if (method === 'POST' && url === '/api/receivables') {
+      if (!this.data.receivables) this.data.receivables = [];
+      const rows = this.data.receivables;
+      const row = { id: rows.length + 1, paid: 0, ...body };
+      rows.push(row);
+      this.persist();
+      return row;
+    }
+    const payment = /^\/api\/receivables\/(\d+)\/payments$/.exec(url);
+    if (method === 'POST' && payment) {
+      const row = this.data.receivables?.find((item) => item.id === Number(payment[1]));
+      if (!row || body.amount > row.amount - row.paid) throw new Error('Pembayaran melebihi sisa piutang.');
+      row.paid += body.amount;
+      this.persist();
+      return row;
     }
     const cutoff = Date.now() - TRASH_DAYS;
     if (method === 'GET' && url === '/api/trash') {

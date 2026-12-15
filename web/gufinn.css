@@ -213,3 +213,5 @@ dialog::backdrop { background: #0009; backdrop-filter: blur(3px); }
   background: var(--surface);
   font-size: 13px;
 }
+.app-head .flow { justify-content: flex-end; gap: 6px; }
+.app-head .quiet { padding-inline: 10px; font-size: 13px; }

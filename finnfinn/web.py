@@ -15,7 +15,7 @@ from datetime import date
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import bot, config, db, report, tg
+from . import bot, config, db, push, receivables, report, tg
 
 log = logging.getLogger("finnfinn.web")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -43,6 +43,7 @@ TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".mjs": "application/javascript; charset=utf-8",
+    ".webmanifest": "application/manifest+json",
     ".gz": "application/gzip",
 }
 BODY_MAX = 65536
@@ -312,6 +313,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "tidak ada foto"}) if u.get("web_owner") else self._avatar(u["id"])
         if not owner:
             return self._json(403, {"error": "khusus owner"})
+        if path.startswith("/api/push/"):
+            if not u.get("web_owner") and not config.DEV_NO_AUTH:
+                return self._json(403, {"error": "Masuk lewat Gufinn untuk mengatur notifikasi."})
+            return self._push_api(method, path)
+
+        if path == "/api/receivables" and method == "GET":
+            return self._json(200, receivables.list_all())
+        if path == "/api/receivables" and method == "POST":
+            return self._receivable_write()
+        if method == "POST" and (match := re.fullmatch(r"/api/receivables/([0-9]{1,18})/payments", path)):
+            return self._receivable_write(int(match[1]))
+
         if path == "/api/wallets" and method == "GET":
             return self._json(200, db.wallet_totals())
         if path == "/api/trash" and method == "GET":
@@ -342,7 +355,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": err})
             body["dompet"] = body.get("dompet", "").strip()
             body["sumber"] = "struk" if body.get("sumber") == "struk" else "app"
-            return self._json(201, db.add_tx(body))
+            saved = db.add_tx(body)
+            if u.get("web_owner"):
+                try:
+                    push.enqueue("income" if body["jenis"] == "masuk" else "expense")
+                except sqlite3.Error:
+                    log.exception("Antrean push transaksi gagal")
+            return self._json(201, saved)
         if path.startswith("/api/tx/") and method in ("PUT", "DELETE"):
             try:
                 tx_id = int(path[8:])
@@ -383,6 +402,52 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, db.categories())
         self._json(404, {"error": "tidak ditemukan"})
 
+    def _receivable_write(self, row_id=None):
+        body = self._body()
+        if body is None:
+            return
+        if not receivables.valid_request(body):
+            return self._json(400, {"error": "Nominal piutang atau pembayaran tidak valid."})
+        code, result = receivables.add(body) if row_id is None else receivables.pay(row_id, body)
+        return self._json(code, result)
+
+    def _push_api(self, method, path):
+        if path == "/api/push/key" and method == "GET":
+            return self._json(200, {"key": config.GUFINN_PUSH_PUBLIC_KEY if push.enabled() else ""})
+        if path not in ("/api/push/device", "/api/push/test") or method not in ("POST", "DELETE"):
+            return self._json(404, {"error": "tidak ditemukan"})
+        if not push.enabled():
+            return self._json(503, {"error": "Notifikasi belum tersedia."})
+        body = self._body()
+        if body is None:
+            return
+        endpoint = body.get("endpoint") if isinstance(body, dict) else None
+        if not push.valid_endpoint(endpoint):
+            return self._json(400, {"error": "Alamat notifikasi tidak didukung."})
+        con = db.connect()
+        if path == "/api/push/device" and method == "DELETE":
+            push.remove(endpoint)
+            return self._json(200, {"ok": True})
+        if path == "/api/push/test" and method == "POST":
+            if not _allow("test-push", 4):
+                return self._json(429, {"error": "Coba notifikasi uji lagi sebentar."})
+            device = con.execute("SELECT * FROM push_devices WHERE endpoint=?", (endpoint,)).fetchone()
+            if device is None:
+                return self._json(404, {"error": "Aktifkan notifikasi di perangkat ini dulu."})
+            return self._json(200, {"ok": True}) if push.send(device, "test") else self._json(502, {"error": "Notifikasi uji belum terkirim."})
+        if method != "POST":
+            return self._json(404, {"error": "tidak ditemukan"})
+        data = push.subscription(body)
+        if not data:
+            return self._json(400, {"error": "Kunci perangkat tidak valid."})
+        if con.execute("SELECT COUNT(*) FROM push_devices WHERE endpoint<>?", (endpoint,)).fetchone()[0] >= 20:
+            return self._json(409, {"error": "Batas perangkat notifikasi tercapai."})
+        con.execute(
+            "INSERT INTO push_devices(endpoint,p256dh,auth) VALUES (?,?,?) "
+            "ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh,auth=excluded.auth", data,
+        )
+        return self._json(200, {"ok": True})
+
     def _dispatch(self):
         parts = urllib.parse.urlsplit(self.path)
         path = parts.path
@@ -400,6 +465,8 @@ class Handler(BaseHTTPRequestHandler):
             self._static("gufinn.html")
         elif path in ("/gufinn", "/gufinn/"):
             self._static("gufinn.html")
+        elif path == "/gufinn-sw.js":
+            self._static("gufinn-sw.js")
         elif path.startswith("/static/"):
             self._static(path[8:])
         else:
