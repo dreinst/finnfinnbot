@@ -67,16 +67,26 @@ def _value(num, dec, suf):
     return n * mult
 
 
+def _weak(m, val):
+    """A plain number that reads more like a recent year or a phone number than an amount (Rp 2.000 stays an amount)."""
+    rp, _sign, num, dec, suf = m.groups()
+    return not (rp or suf or dec) and num.isdigit() and (num.startswith("0") or (len(num) == 4 and 2015 <= val <= 2040))
+
+
 def parse_amount(text):
     """First amount token → {jumlah, ambiguous, multiple, error, span}; None when no number at all.
 
     A bare number < 1000 (no rp/suffix/separator) only counts when nothing stronger exists → ambiguous.
     """
-    strong, bare = [], []
+    strong, bare, weak = [], [], []
     for m in AMOUNT_RE.finditer(text):
         rp, _sign, num, dec, suf = m.groups()
         val = _value(num, dec, suf)
-        (strong if rp or suf or not num.isdigit() or val >= 1000 else bare).append((val, m.span()))
+        is_strong = rp or suf or not num.isdigit() or val >= 1000
+        (strong if is_strong else bare).append((val, m.span()))
+        if is_strong and _weak(m, val):
+            weak.append((val, m.span()))
+    strong = [x for x in strong if x not in weak] or strong  # "iuran 2026 150rb", "pulsa 0812... 50rb"
     if strong:
         val, span = strong[0]
         return {"jumlah": val, "ambiguous": False, "multiple": len(strong) > 1,
@@ -87,11 +97,26 @@ def parse_amount(text):
     return None
 
 
-def semua_angka(text):
-    """Semua nominal yang tertulis, urut kemunculan, tanpa tanggal."""
+def semua_angka(text, pecahan=False):
+    """Nominal yang tertulis, urut kemunculan, tanpa tanggal.
+
+    Kalau ada nominal sungguhan, angka polos di bawah 1000 (jumlah barang, jam) dan angka mirip tahun atau nomor HP
+    tidak dihitung: "beli 2 kopi 50rb" hanya punya satu nominal. Untuk suara (pecahan=True), angka polos yang langsung
+    menempel di depan angka berikutnya tetap dihitung, karena "30 8 ribu" bisa berarti tiga puluh delapan ribu.
+    """
     s = " ".join(text.split())
     s = _blank(s, [m.span() for m in DATE_RE.finditer(s) if 1 <= int(m[1]) <= 31 and 1 <= int(m[2]) <= 12])
-    return [_value(m[3], m[4], m[5]) for m in AMOUNT_RE.finditer(s)]
+    found = list(AMOUNT_RE.finditer(s))
+    items = []
+    for i, m in enumerate(found):
+        rp, _sign, num, dec, suf = m.groups()
+        val = _value(num, dec, suf)
+        kecil = not (rp or suf) and num.isdigit() and val < 1000
+        nempel = i + 1 < len(found) and not s[m.end():found[i + 1].start()].strip()
+        items.append((val, _weak(m, val), kecil, nempel))
+    if not any(not lemah and not kecil for _v, lemah, kecil, _n in items):
+        return [v for v, *_ in items]
+    return [v for v, lemah, kecil, nempel in items if not lemah and (not kecil or (pecahan and nempel))]
 
 
 def guess_jenis(text):

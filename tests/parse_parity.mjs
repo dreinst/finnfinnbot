@@ -33,6 +33,8 @@ const AMOUNTS = [
   ['150000000000', 150000000000, false, 'range'], ['1.234.567', 1234567, false, null], ['2 x kopi 15rb', 15000, false, null],
   ['makan 1.500', 1500, false, null], ['Rp 50 kopi', 50, false, 'range'], ['beli 3 100rb', 100000, false, null],
   ['bayar 2 150rb', 150000, false, null],
+  ['iuran 2026 150rb', 150000, false, null], ['pulsa 081234567890 50rb', 50000, false, null],
+  ['iuran 2026 150000', 150000, false, null], ['bayar 2026', 2026, false, null], ['parkir 2000 kopi 15rb', 2000, false, null],
 ];
 for (const [text, jumlah, ambiguous, error] of AMOUNTS) {
   const r = parseAmount(text);

@@ -49,13 +49,24 @@ function value(num, dec, suf) {
   return n * mult;
 }
 
+// A plain number that reads more like a year or a phone number than an amount.
+function weak(rp, num, dec, suf, val) {
+  return !(rp || suf || dec) && /^\d+$/.test(num) && (num.startsWith('0') || (num.length === 4 && val >= 2015 && val <= 2040));
+}
+
 export function parseAmount(text) {
-  const strong = [], bare = [];
+  let strong = [];
+  const bare = [], weakOnes = [];
   for (const m of text.matchAll(AMOUNT_RE)) {
     const [, rp, , num, dec, suf] = m;
     const val = value(num, dec, suf);
-    (rp || suf || !/^\d+$/.test(num) || val >= 1000 ? strong : bare).push([val, [m.index, m.index + m[0].length]]);
+    const isStrong = rp || suf || !/^\d+$/.test(num) || val >= 1000;
+    const item = [val, [m.index, m.index + m[0].length]];
+    (isStrong ? strong : bare).push(item);
+    if (isStrong && weak(rp, num, dec, suf, val)) weakOnes.push(item);
   }
+  const kept = strong.filter((x) => !weakOnes.includes(x));  // "iuran 2026 150rb", "pulsa 0812... 50rb"
+  if (kept.length) strong = kept;
   if (strong.length) {
     const [val, span] = strong[0];
     return { jumlah: val, ambiguous: false, multiple: strong.length > 1,

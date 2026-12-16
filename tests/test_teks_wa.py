@@ -74,7 +74,8 @@ class PeringatanTest(SuaraBase):
     def test_lima_bentuk_transkrip(self):
         self.assertNotIn("⚠️", self.kartu("kopi tiga puluh delapan ribu"))
         for ucapan in ("kopi 30 delapan ribu", "kopi tiga puluh 8 ribu"):
-            self.assertIn("⚠️ Ada 2 angka: 30 dan 8.000. Kupakai *Rp 8.000*.\nKalau salah, balas *ubah 47rb*.",
+            # median hanya jadi saran kalau nominalnya janggal; di sini yang benar kemungkinan 38rb, bukan 47rb
+            self.assertIn("⚠️ Ada 2 angka: 30 dan 8.000. Kupakai *Rp 8.000*.\nKalau salah, balas *ubah* dan nominalnya.",
                           self.kartu(ucapan))
         self.assertIn("⚠️ *Rp 3.088.000* untuk Makan di luar? Biasanya sekitar Rp 47.000.\nKalau salah, balas *ubah 47rb*.",
                       self.kartu("kopi 3088 ribu"))
@@ -100,6 +101,28 @@ class PeringatanTest(SuaraBase):
         self.say("ubah 47rb")
         self.assertNotIn("⚠️", self.last())
 
+
+class AngkaWajarTest(SuaraBase):
+    """Jumlah barang, jam, tahun, dan nomor HP di samping nominal bersatuan bukan alasan untuk memperingatkan."""
+
+    def test_kalimat_wajar_tanpa_peringatan_dua_angka(self):
+        self.riwayat(47000)
+        for teks, jumlah in (("beli 2 kopi 50rb", 50000), ("3 porsi 45rb", 45000), ("parkir 2 jam 10rb", 10000),
+                             ("iuran 2026 150rb", 150000), ("pulsa 081 50rb", 50000),
+                             ("pulsa 081234567890 50rb", 50000), ("kopi 25000 2 gelas", 25000),
+                             ("beli 3 100rb", 100000), ("iuran 2026 150000", 150000)):
+            self.say(teks)
+            self.assertEqual(db.latest_draft()["jumlah"], jumlah, teks)
+            self.assertNotIn("angka:", self.last(), teks)
+            self.assertNotIn("ubah 46rb", self.last(), teks)
+
+    def test_dua_nominal_bersatuan_tetap_diperingatkan(self):
+        self.say("kopi 20rb roti 15rb")
+        self.assertIn("⚠️ Ada 2 angka: 20.000 dan 15.000. Kupakai *Rp 20.000*.", self.last())
+        self.say("parkir 2000 kopi 15rb")
+        self.assertIn("⚠️ Ada 2 angka: 2.000 dan 15.000.", self.last())
+        self.say("gaji 7500000 bonus 500rb")
+        self.assertIn("⚠️ Ada 2 angka", self.last())
 
 class KategoriAngkaTest(SuaraBase):
     def test_kategori_ikut_nominal_yang_dipakai(self):

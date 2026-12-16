@@ -185,7 +185,8 @@ def peringatan_nominal(d, hari_ini, teks_angka="", transkrip=None):
     if not n:
         return []
     lines, saran = [], ""
-    angka = parse.semua_angka(teks_angka or "")
+    suara = d["sumber"] == "suara"
+    angka = parse.semua_angka(teks_angka or "", pecahan=suara)
     if len(angka) > 1:
         sebut = [_angka(v) for v in angka[:3]]
         lines.append(f"⚠️ Ada {len(angka)} angka: {', '.join(sebut[:-1])} dan {sebut[-1]}. Kupakai *{rp(n)}*.")
@@ -196,16 +197,18 @@ def peringatan_nominal(d, hari_ini, teks_angka="", transkrip=None):
                                 hari_ini.isoformat()) if d["kategori"] else []
     median = statistics.median(riwayat) if len(riwayat) >= 3 else None
     biasa = (round(median / 1000) * 1000 or int(median)) if median else None
-    suara = d["sumber"] == "suara"
     gabungan = suara and bool(GABUNGAN.search(transkrip or ""))
+    janggal = False
     if median:
         # nominal jauh di bawah kebiasaan hanya dicurigai dari suara ("tiga ribu delapan puluh delapan")
         if n >= 10 * median or (suara and n * 10 <= median) or gabungan:
+            janggal = True
             lines.append(f"⚠️ *{rp(n)}* untuk {nama_leaf(d['kategori'], d['subkategori'])}? Biasanya sekitar {rp(biasa)}.")
     elif suara and (n >= 1_000_000 or gabungan):
         lines.append("⚠️ Nominal dari suara cukup besar. Cek lagi sebelum *ok*.")
     if lines:
-        lines.append(saran or (f"Kalau salah, balas *ubah {_untuk_ubah(biasa)}*." if biasa
+        # median hanya jadi saran kalau nominalnya memang janggal dibanding kebiasaan
+        lines.append(saran or (f"Kalau salah, balas *ubah {_untuk_ubah(biasa)}*." if janggal and biasa
                                else "Kalau salah, balas *ubah* dan nominalnya."))
     return lines
 
