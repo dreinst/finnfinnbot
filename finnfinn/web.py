@@ -16,7 +16,7 @@ from datetime import date
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import bot, config, db, notif, orang, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
+from . import belajar, bot, config, db, notif, orang, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
 
 log = logging.getLogger("finnfinn.web")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -557,9 +557,11 @@ class Handler(BaseHTTPRequestHandler):
         tx = {k: body[k] for k in db.TX_COLS if k in body and k != "sumber"}
         tx.update(dompet=tx.get("dompet", "").strip(), asal=draft["asal"],
                   sumber="struk" if draft["sumber"] == "struk" else "teks")
+        diubah = db.ubahan(draft_id)
         saved = db.commit_draft(draft_id, tx)
         if not saved:
             return self._json(404, missing)
+        belajar.dari_simpan(draft, tx, diubah)
         self._tx_notif(saved)
         return self._json(201, saved)
 

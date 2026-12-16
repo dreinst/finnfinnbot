@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta
 from functools import partial
 
-from . import config, db, ocr, orang, parse, stt, wa
+from . import belajar, config, db, ocr, orang, parse, stt, wa
 from . import teks_wa as tw
 
 log = logging.getLogger("finnfinn.wachat")
@@ -182,7 +182,7 @@ def buat_draf(pesan, fields, sumber, bukti, tambahan=()):
     return d
 
 
-def draf_dari_teks(pesan, teks, sumber="teks", tambahan=(), bukti=None):
+def draf_dari_teks(pesan, teks, sumber="teks", tambahan=(), bukti=None, diganti=()):
     """Teks → draf. → False kalau tidak ada nominal (pemanggil yang memutuskan balasannya)."""
     t = pesan["waktu"]
     dompet, rest = cari_dompet(teks)
@@ -208,8 +208,10 @@ def draf_dari_teks(pesan, teks, sumber="teks", tambahan=(), bukti=None):
     fields = {"jenis": p["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": p["catatan"],
               "tanggal": p["tanggal"], "waktu": t.strftime("%H:%M") if p["tanggal"] == t.date().isoformat() else "",
               "dompet": dompet}
+    fields, bidang, kunci = belajar.pakai_kebiasaan(fields, p["catatan"])
     asli = teks if bukti is None else bukti
     tambahan += tw.peringatan_nominal({**fields, "sumber": sumber}, t.date(), rest, asli)
+    tambahan += tw.dari_kebiasaan(diganti, bidang, kunci)
     buat_draf(pesan, fields, sumber, asli, tambahan)
     return True
 
@@ -270,7 +272,17 @@ def pasang_kategori(pesan, d, c):
     d = db.update_draft(d["id"], {"kategori": c["kategori"], "subkategori": c["subkategori"]})
     if not d:
         return balas(pesan, tw.DRAF_HILANG_WEB)
+    db.tandai_ubahan(d["id"], "kategori")
     balas(pesan, kartu(d, tw.judul_ganti("Kategori"), "kategori"), d["id"])
+
+
+def _simpan(d):
+    """Draf jadi transaksi, lalu belajar dari bidang yang sempat diganti pengguna."""
+    diubah = db.ubahan(d["id"])
+    tx = db.commit_draft(d["id"], _tx(d))
+    if tx:
+        belajar.dari_simpan(d, d, diubah)
+    return tx
 
 
 def cmd_simpan(pesan, _arg):
@@ -281,7 +293,7 @@ def cmd_simpan(pesan, _arg):
         return balas(pesan, tw.NOMINAL_BELUM, d["id"])
     if not lengkap(d):
         return daftar_kategori(pesan, d, _leaves(d["jenis"]), tw.PILIH_KATEGORI_DULU)
-    tx = db.commit_draft(d["id"], _tx(d))
+    tx = _simpan(d)
     if tx is None:
         return balas(pesan, tw.DRAF_HILANG_WEB)
     _pick_clear()
@@ -295,7 +307,7 @@ def cmd_simpan_semua(pesan, _arg):
         return balas(pesan, tw.DRAF_KOSONG)
     saved, sisa = [], []
     for d in drafts:
-        if lengkap(d) and (tx := db.commit_draft(d["id"], _tx(d))):
+        if lengkap(d) and (tx := _simpan(d)):
             saved.append(tx)
         else:
             sisa.append(d)
@@ -336,6 +348,8 @@ def _balik(pesan, jenis):
     k, s = (d["kategori"], d["subkategori"]) if d["jenis"] == jenis else tebak_kategori(d["catatan"] or d["bukti"], jenis)
     if jenis == "masuk" and not k:
         k, s = ("Lainnya", "Umum") if _leaf_ok("masuk", "Lainnya", "Umum") else ("", "")
+    if d["jenis"] != jenis:  # kategorinya ditebak ulang, bukan lagi pilihan pengguna
+        db.hapus_ubahan(d["id"], "kategori")
     d = db.update_draft(d["id"], {"jenis": jenis, "kategori": k, "subkategori": s})
     if not d:
         return balas(pesan, tw.DRAF_HILANG_WEB)
@@ -395,7 +409,35 @@ def cmd_dompet(pesan, arg):
     d = db.update_draft(d["id"], {"dompet": nama})
     if not d:
         return balas(pesan, tw.DRAF_HILANG_WEB)
+    db.tandai_ubahan(d["id"], "dompet")
     balas(pesan, kartu(d, tw.judul_ganti("Dompet"), "dompet"), d["id"])
+
+
+def cmd_catatan(pesan, arg):
+    d, err = draf_aktif(pesan)
+    if err:
+        return balas(pesan, err)
+    catatan = parse.rapikan_catatan(arg)
+    if not catatan:
+        return balas(pesan, tw.TULIS_CATATAN, d["id"])
+    patch, bidang, kunci = {"catatan": catatan}, [], ""
+    if not d["kategori"]:  # catatan yang sudah benar mungkin cukup untuk menebak kategori
+        isi, bidang, kunci = belajar.pakai_kebiasaan({**d, **patch}, catatan)
+        if not isi["kategori"]:
+            isi["kategori"], isi["subkategori"] = tebak_kategori(catatan, d["jenis"])
+        patch.update({k: isi[k] for k in ("kategori", "subkategori", "dompet")})
+    hasil = belajar.belajar_kata(d["catatan"], catatan) if d["sumber"] in belajar.SUMBER else None
+    d = db.update_draft(d["id"], patch)
+    if not d:
+        return balas(pesan, tw.DRAF_HILANG_WEB)
+    tambahan = tw.kata_dipelajari(hasil) + tw.dari_kebiasaan(bidang=bidang, kunci=kunci)
+    balas(pesan, kartu(d, tw.judul_ganti("Catatan"), "catatan", tambahan), d["id"])
+
+
+def cmd_lupakan(pesan, arg):
+    if not arg.strip(" .!?"):
+        return balas(pesan, tw.LUPAKAN_APA)
+    balas(pesan, tw.dilupakan(arg, *belajar.lupakan(arg)))
 
 
 def cmd_draf(pesan, _arg):
@@ -582,11 +624,26 @@ def petunjuk(pesan):
     balas(pesan, tw.PETUNJUK)
 
 
+PERINTAH_BELAJAR = re.compile(r"\s*(catatan|lupakan)(?:[\s:]+(.*?))?\s*", re.I | re.S)
+
+
+def perintah_belajar(pesan, teks):
+    """"catatan <teks>" dan "lupakan <kata>" → True kalau sudah dijawab. Dengan nominal, itu catatan transaksi baru."""
+    m = PERINTAH_BELAJAR.fullmatch(teks)
+    arg = (m[2] or "") if m else ""
+    if not m or parse.bernominal(arg):
+        return False
+    nama = m[1].lower()
+    log.info("pesan %s: perintah %s", pesan["id"], nama)
+    (cmd_catatan if nama == "catatan" else cmd_lupakan)(pesan, arg)
+    return True
+
+
 def on_text(pesan, teks):
     t = norm(teks)
     if not t:
         return
-    if perintah_orang(pesan, teks):
+    if perintah_orang(pesan, teks) or perintah_belajar(pesan, teks):
         return
     pick = _pick_get()
     if re.fullmatch(r"\d{1,2}", t):
@@ -656,6 +713,7 @@ def on_photo(pesan):
 
 def _draf_foto(pesan, lines):
     t = pesan["waktu"]
+    lines, diganti = belajar.terapkan(lines, "struk")
     r = parse.parse_receipt(lines, t.date())
     dompet, rest = cari_dompet(pesan.get("teks") or "")
     jumlah, catatan, tambahan = r["jumlah"], r["catatan"] or "", []
@@ -675,15 +733,18 @@ def _draf_foto(pesan, lines):
     fields = {"jenis": r["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": parse.potong(catatan, 80),
               "tanggal": r["tanggal"], "dompet": dompet,
               "waktu": r["waktu"] or (t.strftime("%H:%M") if r["tanggal"] == t.date().isoformat() else "")}
+    fields, bidang, kunci = belajar.pakai_kebiasaan(fields, f"{catatan} {r['catatan']}")
     tambahan += tw.peringatan_nominal({**fields, "sumber": "struk"}, hari_ini())
+    tambahan += tw.dari_kebiasaan([(a, b) for a, b in diganti if b in catatan.lower()], bidang, kunci)
     buat_draf(pesan, fields, "struk", pesan.get("teks") or "", tambahan)
 
 
 def ubah_suara(data):
+    tambahan = belajar.hotwords()
     end = time.monotonic() + OCR_WAIT
     while True:
         try:
-            return stt.run(data)
+            return stt.run(data, tambahan) if tambahan else stt.run(data)
         except stt.Busy:
             if time.monotonic() > end:
                 raise
@@ -727,8 +788,9 @@ def on_voice(pesan):
 
 
 def _draf_suara(pesan, teks):
-    rapi = stt.angka(stt.angka_dari_kata(stt.kata(teks)))  # bukti tetap transkrip asli
-    if not draf_dari_teks(pesan, rapi, "suara", bukti=teks):
+    (rapi,), diganti = belajar.terapkan([stt.kata(teks)], "suara")
+    rapi = stt.angka(stt.angka_dari_kata(rapi))  # bukti tetap transkrip asli
+    if not draf_dari_teks(pesan, rapi, "suara", bukti=teks, diganti=diganti):
         balas(pesan, tw.suara_tanpa_nominal(tw.kutipan(teks)))
 
 

@@ -92,6 +92,11 @@ def _cocok_angka(text):
         i += 1
 
 
+def bernominal(text):
+    """True for a real amount (rp, a suffix, or >= 1000 that is not a year or phone number), not a count like "2 gelas"."""
+    return any((m[1] or m[5] or val >= 1000) and not _weak(m, val) for m, val, _span in _cocok_angka(text))
+
+
 def parse_amount(text):
     """First amount token → {jumlah, ambiguous, multiple, error, span}; None when no number at all.
 

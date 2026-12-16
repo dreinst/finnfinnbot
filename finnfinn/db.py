@@ -195,6 +195,24 @@ MULTI_SCHEMA = [
   dipakai_at TEXT,
   UNIQUE (user_id, sumber, salah)
 )""",
+    """CREATE TABLE IF NOT EXISTS kebiasaan (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  jenis       TEXT NOT NULL CHECK (jenis IN ('masuk','keluar')),
+  kunci       TEXT NOT NULL,
+  kategori    TEXT NOT NULL DEFAULT '',
+  subkategori TEXT NOT NULL DEFAULT '',
+  dompet      TEXT NOT NULL DEFAULT '',
+  dipakai_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (user_id, jenis, kunci)
+)""",
+    # Bidang draf yang diganti pengguna lewat chat. Tabel terpisah supaya bentuk tabel drafts tidak berubah.
+    """CREATE TABLE IF NOT EXISTS draf_ubahan (
+  user_id  INTEGER NOT NULL REFERENCES users(id),
+  draft_id INTEGER NOT NULL,
+  bidang   TEXT NOT NULL,
+  PRIMARY KEY (user_id, draft_id, bidang)
+)""",
 ]
 # Tabel lama yang mendapat pemilik baris. Bawaan 1 supaya kode HEAD (yang tidak mengenal kolom ini) tetap bisa menulis.
 DIMILIKI = ("transactions", "drafts", "receivables", "push_devices", "wa_login_tokens")
@@ -631,7 +649,23 @@ def jumlah_draf_lama(detik):
 
 
 def delete_draft(draft_id):
+    hapus_ubahan(draft_id)
     return connect().execute("DELETE FROM drafts WHERE id=? AND user_id=?", (draft_id, uid())).rowcount == 1
+
+
+def tandai_ubahan(draft_id, bidang):
+    connect().execute("INSERT OR IGNORE INTO draf_ubahan (user_id, draft_id, bidang) VALUES (?,?,?)",
+                      (uid(), draft_id, bidang))
+
+
+def ubahan(draft_id):
+    return {r[0] for r in connect().execute("SELECT bidang FROM draf_ubahan WHERE user_id=? AND draft_id=?",
+                                            (uid(), draft_id))}
+
+
+def hapus_ubahan(draft_id, bidang=None):
+    connect().execute("DELETE FROM draf_ubahan WHERE user_id=? AND draft_id=? AND bidang=IFNULL(?, bidang)",
+                      (uid(), draft_id, bidang))
 
 
 def commit_draft(draft_id, tx):
@@ -642,6 +676,7 @@ def commit_draft(draft_id, tx):
     try:
         if con.execute("DELETE FROM drafts WHERE id=? AND user_id=?", (draft_id, uid())).rowcount != 1:
             return None
+        hapus_ubahan(draft_id)
         tx_id = _insert_tx(con, tx)
     except BaseException:
         con.execute("ROLLBACK TO simpan_draf")
@@ -710,7 +745,7 @@ def setelan_set(k, v, user_id=None):
     connect().execute("INSERT OR REPLACE INTO user_meta (user_id, k, v) VALUES (?,?,?)", (u, k, v))
 
 
-# ---------- koreksi belajar (wadah; belum dipakai pembaca suara dan struk) ----------
+# ---------- koreksi belajar: kata yang salah dengar atau salah baca (aturannya di belajar.py) ----------
 
 def tambah_koreksi(sumber, salah, benar):
     connect().execute(
@@ -722,6 +757,71 @@ def daftar_koreksi(sumber):
     return [dict(r) for r in connect().execute(
         "SELECT salah, benar, jumlah FROM koreksi WHERE user_id=? AND sumber=? ORDER BY jumlah DESC, id",
         (uid(), sumber))]
+
+
+def pakai_koreksi(sumber, salah):
+    connect().execute("UPDATE koreksi SET dipakai_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
+                      "WHERE user_id=? AND sumber=? AND salah=?", (uid(), sumber, salah))
+
+
+def alihkan_koreksi(sumber, lama, baru):
+    connect().execute("UPDATE koreksi SET benar=? WHERE user_id=? AND sumber=? AND benar=?", (baru, uid(), sumber, lama))
+
+
+def hapus_koreksi_salah(sumber, salah):
+    connect().execute("DELETE FROM koreksi WHERE user_id=? AND sumber=? AND salah=?", (uid(), sumber, salah))
+
+
+def hapus_koreksi_pasangan(sumber, salah, benar):
+    return connect().execute("DELETE FROM koreksi WHERE user_id=? AND sumber=? AND salah=? AND benar=?",
+                             (uid(), sumber, salah, benar)).rowcount > 0
+
+
+def hapus_koreksi(kata):
+    """Hapus koreksi yang kata salah atau benarnya `kata` → [(salah, benar)] yang hilang."""
+    return [(r["salah"], r["benar"]) for r in connect().execute(
+        "DELETE FROM koreksi WHERE user_id=? AND (salah=? OR benar=?) RETURNING salah, benar",
+        (uid(), kata, kata)).fetchall()]
+
+
+def pangkas_koreksi(sumber, maks):
+    """Sisakan `maks` koreksi yang paling baru dipakai."""
+    connect().execute(
+        "DELETE FROM koreksi WHERE id IN (SELECT id FROM koreksi WHERE user_id=? AND sumber=? "
+        "ORDER BY COALESCE(dipakai_at, dibuat_at) DESC, id DESC LIMIT -1 OFFSET ?)", (uid(), sumber, maks))
+
+
+# ---------- kebiasaan: kategori dan dompet menurut kata kunci catatan ----------
+
+def simpan_kebiasaan(jenis, kunci, kategori=None, subkategori=None, dompet=None):
+    """Simpan atau perbarui; None berarti bidang itu tidak diubah. Baris yang jadi kosong dibuang."""
+    con = connect()
+    con.execute(
+        "INSERT INTO kebiasaan (user_id, jenis, kunci, kategori, subkategori, dompet) "
+        "VALUES (?1, ?2, ?3, IFNULL(?4, ''), IFNULL(?5, ''), IFNULL(?6, '')) ON CONFLICT (user_id, jenis, kunci) "
+        "DO UPDATE SET kategori=IFNULL(?4, kategori), subkategori=IFNULL(?5, subkategori), dompet=IFNULL(?6, dompet), "
+        "dipakai_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", (uid(), jenis, kunci, kategori, subkategori, dompet))
+    con.execute("DELETE FROM kebiasaan WHERE user_id=? AND kategori='' AND dompet=''", (uid(),))
+
+
+def daftar_kebiasaan(jenis=None):
+    return [dict(r) for r in connect().execute(
+        "SELECT * FROM kebiasaan WHERE user_id=? AND jenis=IFNULL(?, jenis) ORDER BY id", (uid(), jenis))]
+
+
+def pakai_kebiasaan(kebiasaan_id):
+    connect().execute("UPDATE kebiasaan SET dipakai_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND user_id=?",
+                      (kebiasaan_id, uid()))
+
+
+def hapus_kebiasaan(kebiasaan_id):
+    connect().execute("DELETE FROM kebiasaan WHERE id=? AND user_id=?", (kebiasaan_id, uid()))
+
+
+def pangkas_kebiasaan(maks):
+    connect().execute(
+        "DELETE FROM kebiasaan WHERE id IN (SELECT id FROM kebiasaan WHERE user_id=? "
+        "ORDER BY dipakai_at DESC, id DESC LIMIT -1 OFFSET ?)", (uid(), maks))
 
 
 def claim(kind, key):

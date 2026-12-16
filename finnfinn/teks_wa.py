@@ -243,7 +243,7 @@ def peringatan_tanggal(tanggal, hari_ini):
 
 
 def kartu(d, hari_ini, *, judul="", baru="", peringatan=(), dengar="", jumlah_draf=1):
-    """baru = baris yang baru diubah: "nominal" | "jenis" | "kategori" | "dompet"."""
+    """baru = baris yang baru diubah: "nominal" | "jenis" | "kategori" | "dompet" | "catatan"."""
     def tanda(*nama):
         return " (baru)" if baru in nama else ""
 
@@ -254,7 +254,7 @@ def kartu(d, hari_ini, *, judul="", baru="", peringatan=(), dengar="", jumlah_dr
     lines.append(label_kategori(d["kategori"], d["subkategori"]) + tanda("kategori") if d["kategori"]
                  else "🏷 Kategori belum ketemu")
     if d["catatan"]:
-        lines.append(f"🗒 {bersih(d['catatan'])}")
+        lines.append(f"🗒 {bersih(d['catatan'])}{tanda('catatan')}")
     jam = "🕙" if d["tanggal"] == hari_ini.isoformat() else "📅"
     lines.append(f"💳 {d['dompet'] or '_belum dipilih_'}{tanda('dompet')} · {jam} {kapan(d['tanggal'], d['waktu'], hari_ini)}")
     if d["sumber"] == "struk":
@@ -273,6 +273,45 @@ def kartu(d, hari_ini, *, judul="", baru="", peringatan=(), dengar="", jumlah_dr
 
 def dibaca_ribuan(angka, jumlah):
     return f"ℹ️ \"{angka}\" kubaca {rp(jumlah)}."
+
+
+# ---------- hasil belajar ----------
+
+TULIS_CATATAN = "Tulis catatannya,\nmisalnya *catatan bensin motor*."
+LUPAKAN_APA = "Tulis katanya,\nmisalnya *lupakan bensin*."
+
+
+def _jangan_diingat(kata):
+    return f"Jangan diingat? *lupakan {kata}*"
+
+
+def kata_dipelajari(hasil):
+    """Hasil belajar.belajar_kata sesudah perintah catatan."""
+    if not hasil:
+        return []
+    aksi, salah, benar = hasil
+    if aksi == "lupa":
+        return [f"ℹ️ Kulupakan: {salah} → {benar}."]
+    return [f"ℹ️ Kuingat: {salah} → {benar}", "Dipakai untuk suara dan struk.", _jangan_diingat(benar)]
+
+
+def dari_kebiasaan(diganti=(), bidang=(), kunci=""):
+    """Catatan singkat di kartu draf yang memakai hasil belajar; cara melupakannya disebut sekali per kata."""
+    lines, lupakan = [], []
+    if diganti:
+        lines = ["ℹ️ Kata dari kebiasaanmu:", *(f"{salah} → {benar}" for salah, benar in diganti[:3])]
+        lupakan.append(diganti[0][1])
+    if bidang:
+        lines += [f"ℹ️ {b.capitalize()} dari kebiasaanmu." for b in bidang]
+        lupakan.append(kunci)
+    return lines + [_jangan_diingat(k) for k in dict.fromkeys(lupakan)]
+
+
+def dilupakan(arg, koreksi, kunci):
+    if not koreksi and not kunci:
+        return f"Tidak ada yang kuingat soal\n\"{potong(bersih(arg), 30)}\"."
+    return "\n".join(["🧹 *Sudah kulupakan*", *(f"{salah} → {benar}" for salah, benar in koreksi[:5]),
+                      *(f"Kebiasaan \"{potong(k, 24)}\"" for k in kunci[:5])])
 
 
 # ---------- tersimpan, buang, daftar draf ----------
@@ -473,6 +512,7 @@ Kirim teks, foto struk, atau pesan suara. Contoh: *kopi 38rb gopay*
 *ubah 40rb* ganti nominal
 *kategori* pilih kategori
 *dompet bca* ganti dompet
+*catatan bensin motor* ganti catatan
 *masuk* / *keluar* balik jenis
 Balas kartu draf tertentu untuk mengubah draf itu saja.
 
@@ -481,6 +521,7 @@ Balas kartu draf tertentu untuk mengubah draf itu saja.
 *ok semua* simpan semua yang siap
 *hapus terakhir* catatan terakhir ke Sampah
 *urungkan* kembalikan dari Sampah
+*lupakan bensin* hapus yang kuingat
 *laporan* · *minggu ini* · *bulan ini*
 *masuk web* tautan masuk ke web"""
 BANTUAN_PEMILIK = """
