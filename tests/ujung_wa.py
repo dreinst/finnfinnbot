@@ -134,7 +134,7 @@ def uji(waha, folder):
         media("UJIFOTO", "struk-01.png", "image/png", {"imageMessage": {"caption": "tunai"}})
         struk = tunggu(lambda: draf("struk"), "draf dari OCR", 135)
         assert struk["jumlah"] == 87500 and struk["dompet"] == "Tunai"
-        tunggu(lambda: pesan("Dari foto struk"), "balasan draf struk")
+        tunggu(lambda: pesan("Draf dari struk"), "balasan draf struk")
 
         media("UJISUARA", "suara-10s.ogg", "audio/ogg", {"audioMessage": {"seconds": 11, "PTT": True}})
         suara = tunggu(lambda: draf("suara"), "draf dari transkripsi", 280)
@@ -145,7 +145,7 @@ def uji(waha, folder):
 
         http("POST", f"/api/drafts/{teks_row['id']}/simpan", {**teks_row, "jumlah": 40000}, status=201)
         webhook(event("UJISIMPAN", message={"extendedTextMessage": {"text": "ok", "contextInfo": {"stanzaID": "UJIFOTO"}}}))
-        tunggu(lambda: pesan("*Tersimpan*"), "konfirmasi simpan lewat chat")
+        tunggu(lambda: pesan("*Tersimpan"), "konfirmasi simpan lewat chat")  # struk lama: "*Tersimpan di Min, 6 Sep*"
         http("POST", f"/api/drafts/{suara['id']}/simpan", {**suara, "jumlah": 38000}, status=201)
         webhook(event("UJIBUANG", "kopi 41rb"))
         dibuang = tunggu(lambda: draf("teks"), "draf untuk dibuang")
