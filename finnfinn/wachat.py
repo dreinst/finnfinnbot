@@ -16,9 +16,26 @@ from . import config, db, ocr, parse, report, stt, wa
 
 log = logging.getLogger("finnfinn.wachat")
 BULAN = report.BULAN
-DOMPET = {"gopay": "GoPay", "ovo": "OVO", "dana": "DANA", "shopeepay": "ShopeePay", "bca": "BCA", "mandiri": "Mandiri",
-          "bri": "BRI", "bni": "BNI", "jago": "Jago", "seabank": "SeaBank", "tunai": "Tunai", "cash": "Tunai"}
-SAMBUNG = r"(?:(?:pakai|pake|via|lewat|dari|bayar|bayar pakai|bayar pake)\s+)?"
+# (nama tersimpan, alias yang aman di mana pun, alias yang hanya dihitung di akhir pesan atau sesudah kata sambung
+# karena juga kata biasa: "dana darurat", "les mandiri", "jago masak"). Sengaja tanpa "gopek", "gojek", "shopee".
+DOMPET = (
+    ("GoPay", ("gopay", "go pay", "gopai", "go pai", "gopey", "gopei", "gope", "go pe"), ()),
+    ("OVO", ("ovo",), ()),
+    ("DANA", (), ("dana",)),
+    ("ShopeePay", ("shopeepay", "shopee pay", "shopipay", "shopi pay", "sopipay", "sopi pay", "spay"), ()),
+    ("BCA", ("bca", "b c a", "be ce a"), ()),
+    ("BRI", ("bri", "brimo", "b r i"), ()),
+    ("BNI", ("bni", "b n i"), ()),
+    ("Mandiri", ("livin", "livin mandiri"), ("mandiri",)),
+    ("Jago", ("bank jago",), ("jago",)),
+    ("SeaBank", ("seabank", "sea bank"), ()),
+    ("Tunai", ("tunai", "cash", "uang tunai", "uang cash"), ("kontan",)),
+    ("LinkAja", ("linkaja", "link aja"), ()),
+    ("BSI", ("bsi",), ()),
+    ("Jenius", (), ("jenius",)),
+    ("blu", ("blu bca",), ("blu",)),
+)
+SAMBUNG = r"((?:pakai|pake|via|lewat|dari|bayar|bayar pakai|bayar pake)\s+)?"
 HINT_EVERY = 600  # petunjuk untuk teks tanpa nominal paling sering sekali per 10 menit
 PICK_TTL = 1800  # daftar kategori bernomor berlaku 30 menit
 BUKTI_MAX = 300
@@ -78,23 +95,37 @@ def norm(text):
 
 # ---------- dompet dan kategori ----------
 
-def _wallet_names():
-    names = {w["dompet"].lower(): w["dompet"] for w in db.wallet_totals() if w["dompet"]}
-    for key, show in DOMPET.items():
-        names.setdefault(key, names.get(show.lower(), show))
-    return names
+def _alias_dompet():
+    """→ [(alias, nama tersimpan, perlu konteks)], alias terpanjang dulu. Nama yang sudah ada di database menang."""
+    ada = {w["dompet"].lower(): w["dompet"] for w in db.wallet_totals() if w["dompet"]}
+    rows = {}
+    for nama, bebas, konteks in DOMPET:
+        simpan = ada.get(nama.lower(), nama)
+        rows.update({a: (simpan, False) for a in bebas})
+        rows.update({a: (simpan, True) for a in konteks})
+    for low, nama in ada.items():
+        rows[low] = (nama, rows.get(low, ("", False))[1])
+    return sorted(((a, n, k) for a, (n, k) in rows.items()), key=lambda r: -len(r[0]))
+
+
+def _pola(alias):
+    """Spasi di dalam alias boleh jadi titik, tanda hubung, atau hilang: "go pay" = "go-pay" = "gopay"."""
+    return r"[ .\-]*".join(map(re.escape, alias.split()))
+
+
+def nama_dompet(arg):
+    """Nama yang diketik sesudah "dompet" → nama tersimpan, atau None kalau tidak dikenal."""
+    return next((nama for alias, nama, _ in _alias_dompet() if re.fullmatch(_pola(alias), arg, re.I)), None)
 
 
 def cari_dompet(text):
-    """→ (nama dompet, teks tanpa nama dompet). "dana" hanya dihitung di akhir pesan atau sesudah kata sambung
-    (pakai, via, lewat, dari, bayar), karena "dana" juga kata biasa ("dana darurat")."""
-    names = _wallet_names()
-    for low in sorted(names, key=len, reverse=True):
-        rx = re.compile(r"(?<![\w])" + SAMBUNG + re.escape(low) + r"(?![\w])", re.I)
+    """→ (nama dompet, teks tanpa nama dompet dan kata sambungnya)."""
+    for alias, nama, konteks in _alias_dompet():
+        rx = re.compile(r"(?<![\w])" + SAMBUNG + _pola(alias) + r"(?![\w])", re.I)
         for m in rx.finditer(text):
-            if low == "dana" and not (m.group(0).lower() != low or not text[m.end():].strip(" .,!")):
+            if konteks and not m.group(1) and text[m.end():].strip(" .,!"):
                 continue
-            return names[low], " ".join((text[:m.start()] + " " + text[m.end():]).split())
+            return nama, " ".join((text[:m.start()] + " " + text[m.end():]).split())
     return "", text
 
 
@@ -408,7 +439,7 @@ def cmd_dompet(pesan, arg):
         return balas(pesan, err)
     if not arg:
         return balas(pesan, "Tulis nama dompetnya, misalnya *dompet bca* atau *dompet tunai*.", d["id"])
-    nama = "" if arg in KOSONGKAN_DOMPET else _wallet_names()[arg]
+    nama = "" if arg in KOSONGKAN_DOMPET else nama_dompet(arg)
     d = db.update_draft(d["id"], {"dompet": nama})
     if not d:
         return balas(pesan, "Draf itu sudah disimpan atau dibuang dari web.")
@@ -508,7 +539,7 @@ def perintah(t, pesan=None):
     if not name and len(first) >= 5 and rest:
         close = difflib.get_close_matches(first, ("kategori", "dompet"), n=1, cutoff=0.8)
         name = close[0] if close else None
-    if name == "dompet" and (not rest or rest in KOSONGKAN_DOMPET or rest in _wallet_names()):
+    if name == "dompet" and (not rest or rest in KOSONGKAN_DOMPET or nama_dompet(rest)):
         return name, rest
     if name == "kategori":
         d, _ = draf_aktif(pesan or {})
