@@ -115,7 +115,7 @@ def uji(waha, folder):
         http("POST", "/api/web/wa-login", {"t": token})
         http("POST", "/api/web/wa-login", {"t": token}, status=401)
         status = http("GET", "/api/wa")
-        assert status["status"] == "WORKING" and status["nomor"] == "•••• 5251"
+        assert status["status"] == "WORKING" and status["nomor"] == "•••• 0001"
         http("POST", "/api/wa/uji", {})
         http("POST", "/api/wa/pengaturan", {"aktif": False})
         webhook(event("UJIDIBUANG", "kopi 99rb"))
