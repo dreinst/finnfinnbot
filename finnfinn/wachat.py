@@ -384,6 +384,11 @@ def cmd_dompet(pesan, arg):
     if not arg:
         return balas(pesan, tw.TULIS_DOMPET, d["id"])
     nama = "" if arg in KOSONGKAN_DOMPET else nama_dompet(arg)
+    if nama is None:
+        dipakai = [w["dompet"] for w in db.wallet_totals() if w["dompet"]]
+        sudah = {w.lower() for w in dipakai}
+        lainnya = [n for n, _, _ in DOMPET if n.lower() not in sudah]
+        return balas(pesan, tw.dompet_tak_dikenal(arg, dipakai, lainnya), d["id"])
     d = db.update_draft(d["id"], {"dompet": nama})
     if not d:
         return balas(pesan, tw.DRAF_HILANG_WEB)
@@ -482,8 +487,8 @@ def perintah(t, pesan=None):
     if not name and len(first) >= 5 and rest:
         close = difflib.get_close_matches(first, ("kategori", "dompet"), n=1, cutoff=0.8)
         name = close[0] if close else None
-    if name == "dompet" and (not rest or rest in KOSONGKAN_DOMPET or nama_dompet(rest)):
-        return name, rest
+    if name == "dompet" and (not rest or rest in KOSONGKAN_DOMPET or nama_dompet(rest) or draf_aktif(pesan or {})[0]):
+        return name, rest  # nama tak dikenal tetap dijawab kalau ada draf yang bisa diubah
     if name == "kategori":
         d, _ = draf_aktif(pesan or {})
         if rest and cari_kategori(rest, d["jenis"] if d else "keluar"):

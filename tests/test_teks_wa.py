@@ -223,3 +223,17 @@ class AngkaSajaTest(SuaraBase):
         with unittest.mock.patch.object(wachat, "PICK_TTL", -1):
             self.say("2")
         self.assertIn("kedaluwarsa", self.last())
+
+
+class DompetTakDikenalTest(ChatBase):
+    def test_dijawab_bukan_diam(self):
+        for jumlah, dompet in ((1000, "GoPay"), (2000, "BCA"), (3000, "Tunai")):
+            db.add_tx({"jenis": "keluar", "jumlah": jumlah, "kategori": "Lainnya", "subkategori": "Umum",
+                       "tanggal": "2026-12-01", "dompet": dompet})
+        self.say("halo")  # petunjuk baru saja terkirim, tidak boleh membuat perintah dompet diam
+        self.say("kopi 20rb")
+        self.say("dompet lipat")
+        self.assertEqual(self.last(), "💳 Dompet \"lipat\" belum kukenal.\nYang pernah dipakai: BCA, GoPay, Tunai.\n"
+                                      "Lainnya: OVO, DANA, ShopeePay, BRI, BNI, Mandiri.\n"
+                                      "Contoh: *dompet gopay*. Kosongkan: *dompet kosong*.")
+        self.assertEqual(db.latest_draft()["dompet"], "")

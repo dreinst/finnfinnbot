@@ -408,6 +408,14 @@ def daftar_kategori(leaves, judul):
 TULIS_DOMPET = "Tulis nama dompetnya, misalnya *dompet bca*."
 
 
+def dompet_tak_dikenal(nama, dipakai, lainnya):
+    lines = [f"💳 Dompet \"{potong(bersih(nama), 30)}\" belum kukenal."]
+    if dipakai:
+        lines.append(f"Yang pernah dipakai: {', '.join(dipakai[:6])}.")
+    lines += [f"Lainnya: {', '.join(lainnya[:6])}.", "Contoh: *dompet gopay*. Kosongkan: *dompet kosong*."]
+    return "\n".join(lines)
+
+
 # ---------- bantuan dan galat ----------
 
 BANTUAN = """📒 *Cara pakai Gufinn*
