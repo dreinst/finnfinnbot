@@ -500,7 +500,8 @@ def cmd_bantuan(pesan, _arg):
 
 NOMOR = r"(\+?\d[\d .\-]{6,20}\d)"
 PERINTAH_ORANG = (
-    ("undang", re.compile(r"undang\s+" + NOMOR + r"(?:\s+(.+))?", re.I)),
+    # nomor pendek ikut ditangkap supaya pemilik diberi tahu nomornya salah, bukan dibuatkan draf
+    ("undang", re.compile(r"undang\s+(\+?\d[\d .\-]*\d|\d)(?:\s+(.+))?", re.I)),
     ("nonaktifkan", re.compile(r"(?:nonaktifkan|matikan)\s+" + NOMOR, re.I)),
     ("aktifkan", re.compile(r"aktifkan\s+" + NOMOR, re.I)),
 )
