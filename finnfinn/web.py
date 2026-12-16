@@ -602,7 +602,9 @@ class Handler(BaseHTTPRequestHandler):
             orang.set_aktif(int(match[1]), body["aktif"])
             return self._json(200, next(o for o in orang.daftar() if o["id"] == int(match[1])))
         except orang.Ditolak as e:
-            return self._json(409, {"error": str(e).replace("*", "")})
+            # petunjuk perintah WhatsApp diganti padanannya di panel web
+            pesan = re.sub(r" Balas \*aktifkan [^*]+\*\.", " Tekan Aktifkan di daftar.", str(e))
+            return self._json(409, {"error": re.sub(r" Contoh: \*undang [^*]+\*", "", pesan).replace("*", "")})
 
     def _wa_panel_api(self, u, method, path):
         if method == "GET" and path == "/api/wa":

@@ -1,14 +1,44 @@
 const supported = () => 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
 const registration = () => navigator.serviceWorker.register('/gufinn-sw.js', { scope: '/gufinn' });
+const JENIS = { pemasukan: 'Pemasukan dicatat', pengeluaran: 'Pengeluaran dicatat', piutang: 'Piutang jatuh tempo',
+  draf: 'Draf WhatsApp menunggu' };
+const SALURAN = { whatsapp: 'WhatsApp', push: 'Push di perangkat' };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+async function preferences(api, notify) {
+  const box = document.getElementById('notif-prefs');
+  try {
+    const prefs = await api('GET', '/api/notifikasi');
+    box.innerHTML = '<h3>Kabar yang dikirim</h3>' + Object.entries(prefs).map(([jenis, saluran]) =>
+      `<fieldset class="grid"><legend>${esc(JENIS[jenis] || jenis)}</legend>${Object.entries(saluran).map(([nama, on]) =>
+        `<label class="wa-toggle"><span>${esc(SALURAN[nama] || nama)}</span><input type="checkbox" role="switch"
+          data-jenis="${esc(jenis)}" data-saluran="${esc(nama)}" ${on ? 'checked' : ''}></label>`).join('')}</fieldset>`).join('') +
+      '<p class="muted">Pemasukan yang kamu catat lewat chat WhatsApp tidak dikirim ulang ke WhatsApp.</p>';
+    for (const input of box.querySelectorAll('input[role=switch]')) {
+      input.onchange = async () => {
+        input.disabled = true;
+        try {
+          await api('POST', '/api/notifikasi', { jenis: input.dataset.jenis, saluran: input.dataset.saluran, nyala: input.checked });
+          notify('Pengaturan notifikasi disimpan.');
+        } catch (error) {
+          input.checked = !input.checked;
+          notify(error.message || 'Pengaturan belum tersimpan.');
+        } finally { input.disabled = false; }
+      };
+    }
+  } catch (error) {
+    box.innerHTML = '<p class="muted">Pengaturan notifikasi belum dapat dimuat.</p>';
+  }
+}
 
 export function openNotifications({ open, api, notify, demo }) {
   open('Notifikasi', `<div class="card grid">
-    <p>Terima notifikasi untuk transaksi yang dicatat dan piutang yang jatuh tempo.</p>
+    <p>Terima kabar pemasukan, piutang jatuh tempo, dan draf yang menunggu.</p>
     <p id="push-status" class="muted" role="status"></p>
     <button id="push-enable" class="primary" type="button" hidden>Aktifkan di perangkat ini</button>
     <button id="push-test" class="secondary" type="button" hidden>Kirim notifikasi uji</button>
     <button id="push-disable" class="quiet" type="button" hidden>Nonaktifkan di perangkat ini</button>
-  </div>`);
+  </div>${demo ? '' : '<section id="notif-prefs" class="card grid" aria-live="polite"><p class="muted">Memuat…</p></section>'}`);
   const status = document.getElementById('push-status');
   const enable = document.getElementById('push-enable');
   const test = document.getElementById('push-test');
@@ -17,6 +47,7 @@ export function openNotifications({ open, api, notify, demo }) {
     status.textContent = 'Mode tes memakai data contoh. Aktifkan push dari akun pribadi untuk menerima notifikasi di HP.';
     return;
   }
+  preferences(api, notify);
   if (!supported()) {
     status.textContent = 'Push belum tersedia di peramban ini. Di iPhone, tambahkan Gufinn ke Layar Utama lalu buka dari ikonnya.';
     return;

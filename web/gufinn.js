@@ -594,7 +594,7 @@ async function whatsapp() {
         <input type="checkbox" role="switch" name="pengingat_tagihan" ${data.pengingat_tagihan ? 'checked' : ''}></label>` : ''}
       </section>
       ${data.tersedia ? `<button id="wa-test" type="button" class="secondary" ${connected ? '' : 'disabled'}>Kirim pesan uji</button>
-      <button id="wa-active" type="button" class="${data.aktif ? 'danger-button' : 'primary'}">${data.aktif ? 'Putuskan' : 'Sambungkan lagi'}</button>` : ''}
+      ${data.peran === 'anggota' ? '' : `<button id="wa-active" type="button" class="${data.aktif ? 'danger-button' : 'primary'}">${data.aktif ? 'Putuskan' : 'Sambungkan lagi'}</button>`}` : ''}
       <details class="card grid"><summary>Contoh percakapan</summary>
         <p>Kamu · kopi tuku 38rb gopay</p>
         <p>Gufinn · Draf baru. Keluar Rp 38.000 dari GoPay. Balas <strong>ok</strong> untuk simpan.</p>
@@ -623,7 +623,7 @@ async function whatsapp() {
       input.onchange = () => change(input, '/api/wa/pengaturan', { [input.name]: input.checked }, 'Pengaturan disimpan.');
     }
     $('wa-test').onclick = (e) => change(e.currentTarget, '/api/wa/uji', {}, 'Pesan uji terkirim.');
-    $('wa-active').onclick = (e) => change(e.currentTarget, '/api/wa/pengaturan', { aktif: !data.aktif },
+    if ($('wa-active')) $('wa-active').onclick = (e) => change(e.currentTarget, '/api/wa/pengaturan', { aktif: !data.aktif },
       data.aktif ? 'WhatsApp dijeda.' : 'WhatsApp diaktifkan lagi.', true);
   } catch (error) {
     if (content.firstElementChild === loading) loading.textContent = 'Koneksi WhatsApp belum dapat dimuat.';
@@ -640,18 +640,65 @@ async function trash() {
       <button type="button" data-restore="${tx.id}" class="secondary">Pulihkan</button></div>`).join('')}</div>` : '<p class="card muted">Sampah kosong.</p>';
   } catch (error) { fail(error); }
 }
+async function people() {
+  open('Orang', '<p class="muted" role="status">Memuat…</p>');
+  let rows;
+  try { rows = await api('GET', '/api/orang'); } catch (error) { fail(error); return; }
+  if (!dialog.open || $('dialog-title').textContent !== 'Orang') return;
+  const anggota = rows.filter((o) => o.peran === 'anggota');
+  content.innerHTML = `<div class="grid"><section class="card grid">${rows.map((o) => `<div class="spread"><div class="compact">
+      <strong>${esc(o.nama)}</strong><small>${esc(o.nomor || 'Nomor belum ada')} · ${o.peran === 'pemilik' ? 'Pemilik' : o.aktif ? 'Aktif' : 'Nonaktif'}</small></div>
+      ${o.peran === 'anggota' ? `<button type="button" class="${o.aktif ? 'quiet' : 'secondary'}" data-person="${o.id}" data-active="${o.aktif}">${o.aktif ? 'Nonaktifkan' : 'Aktifkan'}</button>` : ''}</div>`).join('')}
+      ${anggota.length ? '' : '<p class="muted">Belum ada anggota.</p>'}</section>
+    <form id="invite-form" class="card grid"><h3>Undang lewat WhatsApp</h3>
+      <label>Nomor WhatsApp<input name="nomor" inputmode="tel" autocomplete="off" required maxlength="20" placeholder="0812 3456 7890"></label>
+      <label>Nama<input name="nama" autocomplete="off" required maxlength="40"></label>
+      <p class="message" id="invite-error" role="status" hidden></p>
+      <button class="primary" type="submit">Undang dan kirim sambutan</button></form>
+    <p class="muted">Tiap orang hanya melihat catatannya sendiri. Di sini kamu hanya melihat nama dan nomor tersamar. Paling banyak 20 orang.</p></div>`;
+  for (const button of content.querySelectorAll('[data-person]')) {
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await api('POST', `/api/orang/${button.dataset.person}`, { aktif: button.dataset.active !== 'true' });
+        notify(button.dataset.active === 'true' ? 'Akses dicabut. Catatannya tetap disimpan.' : 'Akses dibuka lagi.');
+        people();
+      } catch (error) { fail(error); button.disabled = false; }
+    };
+  }
+  $('invite-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const button = form.querySelector('button');
+    button.disabled = true;
+    $('invite-error').hidden = true;
+    try {
+      await api('POST', '/api/orang', { nomor: form.nomor.value.trim(), nama: form.nama.value.trim() });
+      notify('Undangan dibuat. Sambutan dikirim lewat WhatsApp.');
+      people();
+    } catch (error) {
+      $('invite-error').textContent = error.message || 'Undangan belum dapat dibuat.';
+      $('invite-error').hidden = false;
+      button.disabled = false;
+    }
+  };
+}
 function privacy() {
+  const own = demo ? 'Mode tes memakai data contoh di peramban ini.' : state.user?.peran === 'anggota'
+    ? 'Disimpan di server Gufinn. Orang lain di Gufinn tidak bisa membuka catatanmu. Pemilik hanya melihat namamu dan nomor yang disamarkan.' : 'Disimpan di server Gufinn milikmu.';
   open('Privasi dan data', `<div class="grid"><section class="card grid">
-    <div class="compact"><h3>Catatan</h3><p class="muted">${demo ? 'Mode tes memakai data contoh di peramban ini.' : 'Disimpan di server Gufinn milikmu.'}</p></div>
+    <div class="compact"><h3>Catatan</h3><p class="muted">${own}</p></div>
     <div class="compact"><h3>Foto struk</h3><p class="muted">Dibaca di perangkatmu. Gufinn menyimpan catatannya saja.</p></div>
     ${demo ? '' : `<div class="compact"><h3>Pesan dan foto WhatsApp</h3><p class="muted">Tetap ada di chatmu. Gufinn menyimpan teks bukti selama draf masih ada dan membaca foto tanpa menyimpan salinannya.</p></div>
     <div class="compact"><h3>Suara WhatsApp</h3><p class="muted">Diubah jadi teks di server.</p></div>`}
     ${demo ? '' : '<div class="compact"><h3>Cadangan</h3><p class="muted">Dicadangkan setiap hari. Server menyimpan 14 cadangan terbaru.</p></div>'}
     <div class="compact"><h3>Statistik penggunaan</h3><p class="muted">Mati.</p></div>
     </section><button type="button" class="secondary" data-whatsapp>Koneksi WhatsApp</button>
+    ${!demo && state.user?.peran === 'pemilik' ? '<button type="button" class="secondary" id="people">Orang</button>' : ''}
     <button type="button" class="secondary" id="trash">Sampah</button>
     ${demo ? '<button type="button" class="quiet" id="reset-demo">Reset data contoh</button>' : '<button type="button" class="quiet" id="logout">Keluar</button>'}</div>`);
   $('trash').onclick = trash;
+  if ($('people')) $('people').onclick = people;
   if (demo) {
     $('reset-demo').onclick = () => {
       open('Reset data contoh', '<div class="grid"><p>Perubahan tes di peramban ini akan diganti dengan data contoh awal.</p><button type="button" class="danger-button" id="confirm-reset-demo">Reset</button></div>');

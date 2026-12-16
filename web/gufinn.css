@@ -246,3 +246,5 @@ dialog::backdrop { background: #0009; backdrop-filter: blur(3px); }
 }
 .app-head .flow { justify-content: flex-end; gap: 6px; }
 .app-head .quiet { padding-inline: 10px; font-size: 13px; }
+#notif-prefs fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+#notif-prefs legend { padding: 0; font-weight: 600; }
