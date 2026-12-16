@@ -286,21 +286,33 @@ def _jangan_diingat(kata):
 
 
 def kata_dipelajari(hasil):
-    """Hasil belajar.belajar_kata sesudah perintah catatan."""
+    """Hasil belajar.tawaran_kata atau belajar.belajar_struk sesudah perintah catatan."""
     if not hasil:
         return []
     aksi, salah, benar = hasil
     if aksi == "lupa":
         return [f"ℹ️ Kulupakan: {salah} → {benar}."]
-    return [f"ℹ️ Kuingat: {salah} → {benar}", "Dipakai untuk suara dan struk.", _jangan_diingat(benar)]
+    if aksi == "tawar":
+        return [f"ℹ️ Balas *ingat* supaya \"{salah}\"", f"di pesan suara dibaca \"{benar}\"."]
+    return ["ℹ️ Kuingat untuk struk:", f"{salah} → {benar}", _jangan_diingat(benar.lower())]
 
 
-def dari_kebiasaan(diganti=(), bidang=(), kunci=""):
+TIDAK_ADA_TAWARAN = "Belum ada yang perlu diingat.\nTawarannya muncul sesudah *catatan*\ndi draf pesan suara."
+
+
+def diingat(salah, benar):
+    return "\n".join([f"ℹ️ Kuingat: {salah} → {benar}", "Dipakai untuk pesan suara.", _jangan_diingat(benar)])
+
+
+def dari_kebiasaan(diganti=(), bidang=(), kunci="", struk=None):
     """Catatan singkat di kartu draf yang memakai hasil belajar; cara melupakannya disebut sekali per kata."""
     lines, lupakan = [], []
     if diganti:
         lines = ["ℹ️ Kata dari kebiasaanmu:", *(f"{salah} → {benar}" for salah, benar in diganti[:3])]
         lupakan.append(diganti[0][1])
+    if struk:
+        lines += ["ℹ️ Catatan dari kebiasaanmu.", f"Di struk: {struk[0]}"]
+        lupakan.append(struk[1].lower())
     if bidang:
         lines += [f"ℹ️ {b.capitalize()} dari kebiasaanmu." for b in bidang]
         lupakan.append(kunci)
@@ -513,6 +525,7 @@ Kirim teks, foto struk, atau pesan suara. Contoh: *kopi 38rb gopay*
 *kategori* pilih kategori
 *dompet bca* ganti dompet
 *catatan bensin motor* ganti catatan
+*ingat* setujui tawaran kata suara
 *masuk* / *keluar* balik jenis
 Balas kartu draf tertentu untuk mengubah draf itu saja.
 

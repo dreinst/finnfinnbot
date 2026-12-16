@@ -82,7 +82,7 @@ class KoreksiEjaanTest(unittest.TestCase):
         cases = {
             "Benzen lima puluh ribu": "bensin 50000",
             "Belanja 1 juta 200 ribu dari BCA": "Belanja 1200 ribu dari BCA",
-            "bayar kos satu juta lima ratus ribule via CA": "bayar kos 1500000 via bca",
+            "bayar kos satu juta lima ratus ribule via PCA": "bayar kos 1500000 via bca",
             "Rokok 30-88 ribu.": "Rokok 38 ribu.",
             "makan malam 40-lima ribu": "makan malam 45 ribu",
             "makan malam 40 lima ribu": "makan malam 40 5000",  # ambigu: dibiarkan, kartu memperingatkan dua angka
@@ -96,6 +96,19 @@ class KoreksiEjaanTest(unittest.TestCase):
         }
         for ucapan, hasil in cases.items():
             self.assertEqual(stt.angka(stt.angka_dari_kata(stt.kata(ucapan))), hasil, ucapan)
+
+    def test_dua_angka_tidak_digabung(self):
+        for ucapan in ("10 juta 2025", "1 juta 2026", "2 juta 15000 parkir", "2 juta 5000", "1 juta 1500", "2 juta 150500"):
+            self.assertEqual(stt.angka(ucapan), ucapan)
+        self.assertEqual(stt.angka("1 juta 500000"), "1500000")
+
+    def test_ejaan_tidak_merusak_kata_biasa(self):
+        for ucapan in ("bengkel ribo", "toko rebu jaya", "dari CA", "via ca", "pakai oto", "ganti oli di ribuh motor"):
+            self.assertEqual(stt.kata(ucapan), ucapan)
+        for ucapan, hasil in (("parkir 2 rebu", "parkir 2 ribu"), ("kopi dua puluh ribo", "kopi dua puluh ribu"),
+                              ("kopi seratus ribuh", "kopi seratus ribu"), ("20rebu", "20ribu"),
+                              ("1,5 ribule", "1,5 ribu")):
+            self.assertEqual(stt.kata(ucapan), hasil)
 
     def test_parameter_transkripsi(self):
         model = unittest.mock.MagicMock()
@@ -133,6 +146,16 @@ class KoreksiDrafTest(ChatBase):
         self.assertIn("Biasanya sekitar", self.last())
         self.voice("bensin 1 juta 200 ribu")  # angka yang digabung dari juta dan ribu bukan artefak
         self.assertNotIn("⚠️", self.last())
+
+    def test_juta_diikuti_angka_lain_tetap_diperingatkan(self):
+        for teks, jumlah in (("parkir 2 juta 5000", 2_000_000), ("parkir 2 juta 15000", 2_000_000),
+                             ("parkir 1 juta 1500", 1_000_000)):
+            self.voice(teks)
+            self.assertEqual(db.latest_draft()["jumlah"], jumlah, teks)
+            self.assertIn("Ada 2 angka", self.last(), teks)
+        for teks, jumlah in (("sewa 10 juta 2025", 10_000_000), ("sewa 1 juta 2026", 1_000_000)):  # tahun
+            self.voice(teks)
+            self.assertEqual(db.latest_draft()["jumlah"], jumlah, teks)
 
     def test_ubah_juta_ribu(self):
         self.say("sewa 1jt")

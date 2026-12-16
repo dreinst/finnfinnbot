@@ -89,49 +89,78 @@ class KebiasaanTest(BelajarBase):
         self.chat("seblak pedas 12rb")
         self.assertEqual(self.draf(), ("Seblak pedas", "Makan di luar", ""))
 
-    def test_editor_web(self):
+    def test_editor_web_tidak_menyimpan_aturan_kata(self):
         status, _, headers = self.http("POST", "/api/web/login", {"key": "kunci-web"}, {"Origin": ORIGIN})
         self.assertEqual(status, 200)
         sesi = {"Cookie": headers["Set-Cookie"].split(";", 1)[0], "Origin": ORIGIN}
-        self.suara("cilor lima ribu")
-        row = self.http("GET", "/api/drafts", headers=sesi)[1][0]
-        isi = {**row, "catatan": "Cilok", "kategori": "Makanan & Minuman", "subkategori": "Makan di luar", "dompet": "OVO"}
-        self.assertEqual(self.http("POST", f"/api/drafts/{row['id']}/simpan", isi, sesi)[0], 201)
-        self.assertEqual(self.koreksi(), {"cilor": "cilok"})
-        self.assertEqual(self.koreksi("struk"), {"cilor": "cilok"})
-        balasan = self.suara("cilor enam ribu")
+        for kirim in (lambda: self.suara("cilor lima ribu"), lambda: self.foto(["LNDOMARET", "TOTAL 45.000"])):
+            kirim()
+            row = self.http("GET", "/api/drafts", headers=sesi)[1][0]
+            isi = {**row, "catatan": "Cilok" if row["sumber"] == "suara" else "Indomaret",
+                   "kategori": "Makanan & Minuman", "subkategori": "Makan di luar", "dompet": "OVO"}
+            self.assertEqual(self.http("POST", f"/api/drafts/{row['id']}/simpan", isi, sesi)[0], 201)
+        self.assertEqual((self.koreksi(), self.koreksi("struk")), ({}, {}))
+        self.assertEqual([r["kunci"] for r in db.daftar_kebiasaan()], ["cilok", "indomaret"])  # kategori tetap dipelajari
+        self.suara("cilok enam ribu")
         self.assertEqual(self.draf(), ("Cilok", "Makan di luar", "OVO"))
-        self.assertIn("ℹ️ Kata dari kebiasaanmu:\ncilor → cilok", balasan)
-        self.stt_run.assert_called_once_with(b"OggS", ("cilok",))
-        # disimpan dari web tanpa perubahan: tidak ada yang baru dipelajari
-        row = self.http("GET", "/api/drafts", headers=sesi)[1][0]
-        sebelum = db.daftar_kebiasaan()
-        self.assertEqual(self.http("POST", f"/api/drafts/{row['id']}/simpan", row, sesi)[0], 201)
-        self.assertEqual([r["kunci"] for r in db.daftar_kebiasaan()], [r["kunci"] for r in sebelum])
+        self.stt_run.assert_called_once_with(b"OggS")
 
 
 class KataTest(BelajarBase):
-    def test_catatan_mengajarkan_kata(self):
+    def setuju(self, ucapan, benar):
+        self.suara(ucapan)
+        self.chat("catatan " + benar)
+        return self.chat("ingat")
+
+    def test_catatan_menawarkan_lalu_ingat_menyimpan(self):
         self.suara("cilor lima ribu")
         balasan = self.chat("catatan cilok")
-        self.assertIn("✏️ *Catatan diganti*", balasan)
         self.assertIn("🗒 Cilok (baru)", balasan)
-        self.assertIn("ℹ️ Kuingat: cilor → cilok\nDipakai untuk suara dan struk.\nJangan diingat? *lupakan cilok*", balasan)
-        self.assertEqual(db.latest_draft()["catatan"], "Cilok")
+        self.assertIn('ℹ️ Balas *ingat* supaya "cilor"\ndi pesan suara dibaca "cilok".', balasan)
+        self.assertEqual((self.koreksi(), belajar.hotwords()), ({}, ()))  # belum disetujui
+        balasan = self.chat("Ingat.")
+        self.assertEqual(balasan, "ℹ️ Kuingat: cilor → cilok\nDipakai untuk pesan suara.\nJangan diingat? *lupakan cilok*")
+        self.assertEqual((self.koreksi(), self.koreksi("struk")), ({"cilor": "cilok"}, {}))
         balasan = self.suara("Cilor pedas enam ribu")
+        self.stt_run.assert_called_once_with(b"OggS", ("cilok",))
         self.assertEqual(self.draf()[0], "Cilok pedas")
         self.assertIn("ℹ️ Kata dari kebiasaanmu:", balasan)
         self.assertIn('🎧 _"Cilor pedas enam ribu"_', balasan)  # transkrip asli tetap terlihat
         self.assertEqual(db.latest_draft()["jumlah"], 6000)
 
+    def test_tanpa_ingat_tidak_ada_aturan(self):
+        self.suara("cilor lima ribu")
+        self.chat("catatan cilok")
+        self.chat("ok")
+        self.suara("cilor enam ribu")
+        self.stt_run.assert_called_once_with(b"OggS")
+        self.assertEqual(self.draf()[0], "Cilor")
+        self.assertIn("Belum ada yang perlu diingat", self.chat("ingat"))  # ada draf baru: tawaran lama hangus
+        self.assertEqual(self.koreksi(), {})
+
+    def test_tawaran_kedaluwarsa_dibuang_atau_sekali_pakai(self):
+        self.assertIn("Belum ada yang perlu diingat", self.chat("ingat"))
+        self.suara("cilor lima ribu")
+        self.chat("catatan cilok")
+        with unittest.mock.patch.object(wachat.time, "time", return_value=wachat.time.time() + wachat.PICK_TTL + 5):
+            with db.sebagai(db.PEMILIK):
+                self.assertIsNone(wachat._tawaran_get())
+        self.chat("batal")
+        self.assertIn("Belum ada yang perlu diingat", self.chat("ingat"))
+        self.suara("cilor lima ribu")
+        self.chat("catatan cilok")
+        self.chat("ok")  # sesudah disimpan, tawarannya masih berlaku
+        self.assertIn("Kuingat", self.chat("ingat"))
+        self.assertIn("Belum ada yang perlu diingat", self.chat("ingat"))
+
     def test_contoh_keluhan_benzen(self):
-        self.assertEqual(belajar.belajar_kata("Benzen motor", "Bensin motor"), ("belajar", "benzen", "bensin"))
+        self.assertEqual(belajar.tawaran_kata("Benzen motor", "Bensin motor"), ("tawar", "benzen", "bensin"))
+        self.assertEqual(self.koreksi(), {})
         for lama, baru in (("kopi susu", "kopi sushi"), ("tunai", "tunas"), ("sate", "soto")):
-            self.assertIsNone(belajar.belajar_kata(lama, baru), lama)
+            self.assertIsNone(belajar.tawaran_kata(lama, baru), lama)
 
     def test_cara_melupakan_disebut_sekali(self):
-        self.suara("bensun dua puluh ribu")
-        self.chat("catatan bensin")
+        self.setuju("bensun dua puluh ribu", "bensin")
         self.chat("dompet gopay")
         self.chat("ok")
         balasan = self.suara("bensun tiga puluh ribu")
@@ -142,18 +171,54 @@ class KataTest(BelajarBase):
         self.suara("bensun dua puluh ribu")
         self.chat("catatan bensin")
         self.assertEqual(self.draf()[:2], ("Bensin", "BBM"))
-        self.assertEqual(self.koreksi(), {"bensun": "bensin"})
 
-    def test_struk(self):
+    def test_struk_hanya_catatan_utuh(self):
         baris = ["LNDOMARET", "TOTAL 45.000"]
         self.foto(baris)
-        self.chat("catatan Indomaret")
+        balasan = self.chat("catatan Indomaret")
+        self.assertIn("ℹ️ Kuingat untuk struk:\nlndomaret → Indomaret\nJangan diingat? *lupakan indomaret*", balasan)
+        self.assertNotIn("*ingat*", balasan)
         balasan = self.foto(baris)
         self.assertEqual(self.draf()[:2], ("Indomaret", "Groceries"))
-        self.assertIn("lndomaret → indomaret", balasan)
+        self.assertIn("ℹ️ Catatan dari kebiasaanmu.\nDi struk: lndomaret", balasan)
         self.assertEqual(db.latest_draft()["jumlah"], 45000)
+        self.foto(["LNDOMARET POINT", "TOTAL 45.000"])  # tidak sama persis: dibiarkan
+        self.assertEqual(self.draf()[0], "Lndomaret Point")
+        self.assertIn("Sudah kulupakan", self.chat("lupakan indomaret"))
+        self.foto(baris)
+        self.assertEqual(self.draf()[0], "Lndomaret")
 
-    def test_yang_tidak_dipelajari(self):
+    def test_struk_tidak_merusak_kata_di_tempat_lain(self):
+        self.foto(["SPBU JAYA", "TOTAL 45.000"])
+        self.chat("catatan spbu jaya raya")
+        self.chat("catatan spbu jaja raya")
+        self.assertEqual(self.koreksi("suara"), {})
+        self.foto(["SPBU JAYA MERDEKA", "TOTAL 45.000"])
+        self.assertEqual(self.draf()[0], "Spbu Jaya Merdeka")
+        self.suara("bayar tol jalan lima ribu")
+        self.assertEqual(self.draf()[0], "Bayar tol jalan")
+
+    def test_struk_tanpa_nama_toko_tidak_diingat(self):
+        for baris in (["SPBU JALAN", "TOTAL 45.000"], ["TOTAL", "45.000"], ["12", "TOTAL 45.000"]):
+            self.foto(baris)
+            self.assertNotIn("Kuingat", self.chat("catatan bensin motor"), baris)
+        self.assertEqual(self.koreksi("struk"), {})
+
+    def test_struk_catatan_banyak_kata_dan_dikembalikan(self):
+        baris = ["WRG BU TIN1", "TOTAL 45.000"]
+        self.foto(baris)
+        lama = self.draf()[0]
+        self.chat("catatan Warung Bu Tini")
+        self.foto(baris)
+        self.assertEqual(self.draf()[0], "Warung Bu Tini")
+        self.assertIn("Kulupakan", self.chat("catatan " + lama))
+        self.foto(baris)
+        self.assertEqual(self.draf()[0], lama)
+        self.chat("catatan Warung Bu Tini")
+        self.assertIn("Sudah kulupakan", self.chat("lupakan warung bu tini"))
+        self.assertEqual(self.koreksi("struk"), {})
+
+    def test_yang_tidak_ditawarkan(self):
         for ucapan, catatan in (("kopi susu lima ribu", "roti susu"),  # terlalu jauh: ganti pikiran
                                 ("kopi lima ribu", "kopo"),  # kata keuangan yang sudah benar
                                 ("cilor pedes lima ribu", "cilok pedas"),  # dua kata berubah
@@ -161,26 +226,23 @@ class KataTest(BelajarBase):
                                 ("jajan di situ lima ribu", "jajan ke situ"),  # kata sambung
                                 ("sewa lami lima ribu", "sewa lima")):  # kata bilangan
             self.suara(ucapan)
-            self.chat("catatan " + catatan)
-            self.assertEqual(self.koreksi(), {}, ucapan)
+            self.assertNotIn("*ingat*", self.chat("catatan " + catatan), ucapan)
         self.chat("cilor 5rb")  # ketikan sendiri bukan salah dengar
-        self.chat("catatan cilok")
-        self.assertEqual(self.koreksi(), {})
+        self.assertNotIn("*ingat*", self.chat("catatan cilok"))
         self.assertEqual(db.latest_draft()["catatan"], "Cilok")
 
     def test_membalik_koreksi_berarti_melupakan(self):
+        self.setuju("cilor lima ribu", "cilok")
         self.suara("cilor lima ribu")
-        self.chat("catatan cilok")
-        self.suara("cilor lima ribu")
-        balasan = self.chat("catatan cilor")
-        self.assertIn("Kulupakan: cilor → cilok", balasan)
-        self.assertEqual((self.koreksi(), self.koreksi("struk")), ({}, {}))
+        self.assertIn("Kulupakan: cilor → cilok", self.chat("catatan cilor"))
+        self.assertEqual(self.koreksi(), {})
 
     def test_rantai_koreksi(self):
         db.tambah_koreksi("suara", "cilos", "cilor")
         self.suara("cilos lima ribu")
         self.assertEqual(self.draf()[0], "Cilor")
         self.chat("catatan cilok")
+        self.chat("ingat")
         self.assertEqual(self.koreksi(), {"cilos": "cilok", "cilor": "cilok"})
 
     def test_perintah_catatan_dan_nominal(self):
@@ -192,14 +254,20 @@ class KataTest(BelajarBase):
         self.assertEqual((db.latest_draft()["catatan"], db.latest_draft()["jumlah"]), ("Kopi 2 gelas", 50000))
         self.assertEqual(len(db.list_drafts()), 1)
 
+    def test_catatan_diikuti_angka_bukan_perintah(self):
+        self.chat("kopi 20rb")
+        self.assertNotIn("Catatan diganti", self.chat("Catatan 2 gelas"))  # seperti dulu: dibaca sebagai nominal 2
+        self.assertEqual([d["catatan"] for d in db.list_drafts()], ["Kopi"])
+        self.chat("Catatan 20 gelas")
+        self.assertEqual([d["jumlah"] for d in db.list_drafts()], [20000, 20000])
+
     def test_lupakan(self):
-        self.suara("cilor lima ribu")
-        self.chat("catatan cilok")
+        self.setuju("cilor lima ribu", "cilok")
         self.chat("kategori makan di luar")
         self.chat("ok")
         balasan = self.chat("lupakan cilok")
         self.assertEqual(balasan, '🧹 *Sudah kulupakan*\ncilor → cilok\nKebiasaan "cilok"')
-        self.assertEqual((self.koreksi(), self.koreksi("struk"), db.daftar_kebiasaan()), ({}, {}, []))
+        self.assertEqual((self.koreksi(), db.daftar_kebiasaan()), ({}, []))
         self.suara("cilor lima ribu")
         self.assertEqual(self.draf()[:2], ("Cilor", ""))
         self.assertIn("Tidak ada yang kuingat", self.chat("lupakan cilok"))
@@ -207,17 +275,16 @@ class KataTest(BelajarBase):
 
     def test_menu_menyebut_perintah(self):
         menu = self.chat("menu")
-        self.assertIn("*catatan bensin motor*", menu)
-        self.assertIn("*lupakan bensin*", menu)
-        for baris in (b for b in menu.split("\n") if "catatan bensin" in b or "lupakan" in b):
+        for perintah in ("*catatan bensin motor*", "*ingat*", "*lupakan bensin*"):
+            self.assertIn(perintah, menu)
+        for baris in (b for b in menu.split("\n") if "catatan bensin" in b or "ingat" in b or "lupakan" in b):
             self.assertLessEqual(len(baris.replace("*", "")), 38, baris)
 
     def test_batas_per_orang(self):
         with unittest.mock.patch.object(belajar, "MAKS_KATA", 2), unittest.mock.patch.object(belajar, "MAKS_HOTWORDS", 1), \
                 unittest.mock.patch.object(belajar, "MAKS_KEBIASAAN", 2):
             for salah, benar in (("cilor", "cilok"), ("seblek", "seblak"), ("batagot", "batagor")):
-                self.suara(f"{salah} lima ribu")
-                self.chat("catatan " + benar)
+                self.setuju(f"{salah} lima ribu", benar)
                 self.chat("kategori makan di luar")
                 self.chat("ok")
             self.assertEqual(self.koreksi(), {"seblek": "seblak", "batagot": "batagor"})
@@ -236,6 +303,8 @@ class TidakBocorTest(BelajarBase):
     def test_koreksi_satu_orang_tidak_dipakai_orang_lain(self):
         self.suara("cilor lima ribu")
         self.chat("catatan cilok")
+        self.assertIn("Belum ada yang perlu diingat", self.chat("ingat", LAIN))  # tawaran orang lain
+        self.chat("ingat")
         self.chat("kategori makan di luar")
         self.chat("dompet ovo")
         self.chat("ok")
@@ -259,6 +328,14 @@ class TidakBocorTest(BelajarBase):
         # arah sebaliknya: koreksi anggota tidak menyentuh pemilik
         self.suara("seblek lima ribu", LAIN)
         self.chat("catatan seblak", LAIN)
+        self.chat("ingat", LAIN)
+        with db.sebagai(self.B):
+            self.assertEqual(self.koreksi(), {"seblek": "seblak"})
+        self.foto(["LNDOMARET", "TOTAL 45.000"])
+        self.chat("catatan Indomaret")
+        self.foto(["LNDOMARET", "TOTAL 45.000"], LAIN)
+        with db.sebagai(self.B):
+            self.assertEqual(db.latest_draft()["catatan"], "Lndomaret")
         self.assertEqual(self.koreksi(), {"cilor": "cilok"})
 
     def test_penanda_ubahan_tidak_terlihat_orang_lain(self):

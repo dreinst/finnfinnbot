@@ -780,7 +780,7 @@ def hapus_koreksi_pasangan(sumber, salah, benar):
 def hapus_koreksi(kata):
     """Hapus koreksi yang kata salah atau benarnya `kata` → [(salah, benar)] yang hilang."""
     return [(r["salah"], r["benar"]) for r in connect().execute(
-        "DELETE FROM koreksi WHERE user_id=? AND (salah=? OR benar=?) RETURNING salah, benar",
+        "DELETE FROM koreksi WHERE user_id=? AND (salah=? OR lower(benar)=?) RETURNING salah, benar",
         (uid(), kata, kata)).fetchall()]
 
 

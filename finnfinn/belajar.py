@@ -1,4 +1,5 @@
-"""Belajar dari tindakan jelas pengguna, per orang: penggantian kata (suara dan struk) serta kategori dan dompet.
+"""Belajar dari tindakan jelas pengguna, per orang: kategori dan dompet, kata di pesan suara (hanya sesudah dibalas
+"ingat"), dan catatan struk utuh.
 
 Hanya kata berhuruf yang dipelajari, angka dan nominal tidak pernah. Semua data dibaca dan ditulis atas nama pengguna
 aktif (lihat db), jadi koreksi satu orang tidak pernah dipakai untuk orang lain.
@@ -7,19 +8,19 @@ import re
 
 from . import db, parse, stt
 
-MAKS_KATA = 50  # penggantian kata per orang, per sumber
+MAKS_KATA = 50  # aturan kata suara, dan terpisah catatan struk, per orang
 MAKS_KEBIASAAN = 100  # kunci catatan per orang
 MAKS_HOTWORDS = 20  # kata tambahan milik orang itu untuk transkripsi
-SUMBER = ("suara", "struk")
 SAMBUNG = frozenset("di ke dari dan atau yang untuk buat pakai pake via lewat bayar beli sama dengan ini itu tadi juga "
                     "lagi aja saja udah sudah".split())
 BUKAN_KUNCI = SAMBUNG | frozenset("pagi siang sore malam kemarin hari bulan minggu kali buah biji porsi struk".split())
 ANGKA = stt.KATA | frozenset("setengah rp rb jt perak goceng ceban goban cepek seceng".split())
+PENANDA_STRUK = frozenset("total subtotal jumlah tunai cash kembali kembalian debit kredit kartu qris diskon pajak".split())
 # Kata keuangan dan kata penanda struk yang sudah benar tidak boleh diganti: "kopi" jadi "kopo" itu salah ketik baru,
 # bukan salah dengar, dan mengganti "tunai" di semua struk akan merusak pembacaan total.
 KOSAKATA = frozenset(stt.HOTWORDS.split()) | frozenset(
     w for rx, _k, _s in parse.KELUAR_MAP + parse.MASUK_MAP for w in re.split(r"[|()?:\\ ]+", rx.pattern) if w.isalpha()
-) | frozenset("total subtotal jumlah tunai cash kembali kembalian debit kredit kartu qris diskon pajak".split())
+) | PENANDA_STRUK
 
 
 def _kata(teks):
@@ -62,32 +63,76 @@ def _satu_ganti(lama, baru):
     return beda[0]
 
 
-def belajar_kata(lama, baru):
-    """Catatan diubah pengguna → ("belajar", salah, benar), ("lupa", salah, benar) kalau ia membalik koreksi yang
-    pernah dipelajari, atau None."""
+def tawaran_kata(lama, baru):
+    """Catatan draf suara diubah → ("tawar", salah, benar) untuk ditanyakan ke pengguna, ("lupa", salah, benar) kalau ia
+    membalik aturan yang pernah disetujui, atau None. Tidak menyimpan aturan baru (itu tugas ingat_kata)."""
     ganti = _satu_ganti(lama, baru)
     if not ganti:
         return None
     salah, benar = ganti
-    if any([db.hapus_koreksi_pasangan(s, benar, salah) for s in SUMBER]):
+    if db.hapus_koreksi_pasangan("suara", benar, salah):
         return "lupa", benar, salah
     # "mirip" = beda satu huruf, atau dua untuk kata enam huruf ke atas ("benzen" → "bensin", tapi "susu" ≠ "sushi")
     if salah in KOSAKATA or _jarak(salah, benar) > (2 if max(len(salah), len(benar)) >= 6 else 1):
         return None
-    for sumber in SUMBER:
-        db.hapus_koreksi_salah(sumber, benar)  # pengguna bilang kata ini benar: jangan diganti lagi
-        db.alihkan_koreksi(sumber, salah, benar)  # rantai lama "x → salah" jadi "x → benar"
-        db.tambah_koreksi(sumber, salah, benar)
-        db.pakai_koreksi(sumber, salah)
-        db.pangkas_koreksi(sumber, MAKS_KATA)
-    return "belajar", salah, benar
+    return "tawar", salah, benar
 
 
-def terapkan(baris, sumber):
-    """Ganti kata yang sudah dipelajari di transkrip atau baris struk → (baris baru, [(salah, benar)] yang terpakai)."""
-    aturan = {r["salah"]: r["benar"] for r in db.daftar_koreksi(sumber)}
+def ingat_kata(salah, benar):
+    """Pengguna setuju: kata ini diganti di pesan suaranya."""
+    db.hapus_koreksi_salah("suara", benar)  # pengguna bilang kata ini benar: jangan diganti lagi
+    db.alihkan_koreksi("suara", salah, benar)  # rantai lama "x → salah" jadi "x → benar"
+    db.tambah_koreksi("suara", salah, benar)
+    db.pakai_koreksi("suara", salah)
+    db.pangkas_koreksi("suara", MAKS_KATA)
+
+
+# ---------- catatan struk utuh ----------
+
+def _utuh(teks):
+    return " ".join(str(teks or "").lower().split())
+
+
+def belajar_struk(lama, baru):
+    """Catatan draf struk diubah → ingat pasangan catatan utuhnya. → ("struk" | "lupa", lama, baru) atau None."""
+    salah, benar = _utuh(lama), " ".join(baru.split())
+    # "Struk", baris total, atau baris bernominal muncul saat nama toko tidak terbaca: bukan nama yang bisa diingat
+    if salah in ("", "struk", _utuh(benar)) or parse.bernominal(salah) or set(salah.split()) <= PENANDA_STRUK:
+        return None
+    balik = False
+    for r in db.daftar_koreksi("struk"):
+        if _utuh(r["benar"]) != salah:
+            continue
+        if r["salah"] == _utuh(benar):  # kembali ke tulisan asli struk: lupakan
+            db.hapus_koreksi_salah("struk", r["salah"])
+            balik = True
+        else:
+            db.tambah_koreksi("struk", r["salah"], benar)
+    if balik:
+        return "lupa", _utuh(benar), salah
+    db.tambah_koreksi("struk", salah, benar)
+    db.pakai_koreksi("struk", salah)
+    db.pangkas_koreksi("struk", MAKS_KATA)
+    return "struk", salah, benar
+
+
+def catatan_struk(catatan):
+    """→ (catatan, pasangan) ; diganti hanya kalau seluruh catatan struk sama persis dengan yang pernah diubah."""
+    salah = _utuh(catatan)
+    for r in db.daftar_koreksi("struk"):
+        if r["salah"] == salah:
+            db.pakai_koreksi("struk", salah)
+            return r["benar"], (salah, r["benar"])
+    return catatan, None
+
+
+# ---------- kata di transkrip suara ----------
+
+def terapkan(teks):
+    """Ganti kata yang sudah disetujui di transkrip suara → (teks baru, [(salah, benar)] yang terpakai)."""
+    aturan = {r["salah"]: r["benar"] for r in db.daftar_koreksi("suara")}
     if not aturan:
-        return baris, []
+        return teks, []
     rx = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(map(re.escape, aturan)), re.I)
     dipakai = {}
 
@@ -96,9 +141,9 @@ def terapkan(baris, sumber):
         benar = dipakai[salah] = aturan[salah]
         return benar[:1].upper() + benar[1:] if m[0][:1].isupper() else benar
 
-    baru = [rx.sub(ganti, b) for b in baris]
+    baru = rx.sub(ganti, teks)
     for salah in dipakai:
-        db.pakai_koreksi(sumber, salah)
+        db.pakai_koreksi("suara", salah)
     return baru, list(dipakai.items())
 
 
@@ -140,10 +185,8 @@ def pakai_kebiasaan(fields, teks):
 
 def dari_simpan(draf, akhir, diubah=()):
     """Dipanggil sesudah draf tersimpan. akhir = isi yang disimpan (dari web bisa berbeda dengan draf),
-    diubah = bidang yang sudah diganti pengguna lewat chat."""
+    diubah = bidang yang sudah diganti pengguna lewat chat. Hanya kategori dan dompet; aturan teks hanya lewat chat."""
     catatan = akhir.get("catatan", draf["catatan"])
-    if draf["sumber"] in SUMBER:
-        belajar_kata(draf["catatan"], catatan)
     diubah = set(diubah)
     if (akhir["kategori"], akhir["subkategori"]) != (draf["kategori"], draf["subkategori"]):
         diubah.add("kategori")
@@ -169,9 +212,8 @@ def dari_simpan(draf, akhir, diubah=()):
 # ---------- melupakan ----------
 
 def lupakan(arg):
-    """→ ([(salah, benar)], [kunci]) yang dihapus. Kata cocok sebagai kata salah, kata benar, atau bagian kunci."""
-    kata = _kata(arg)
-    koreksi = list(dict.fromkeys(db.hapus_koreksi(kata[0]))) if len(kata) == 1 else []
+    """→ ([(salah, benar)], [kunci]) yang dihapus. Cocok sebagai kata atau catatan lama, penggantinya, atau bagian kunci."""
+    koreksi = list(dict.fromkeys(db.hapus_koreksi(_utuh(arg.strip(" .!?\"'")))))
     penting = set(_kata_penting(arg))
     rows = [r for r in db.daftar_kebiasaan() if penting and penting <= set(r["kunci"].split())]
     for r in rows:

@@ -171,9 +171,27 @@ def _kirim_balasan(nomor, reply_id, text, draft_id=None):
         db.add_draft_card(draft_id, mid)
 
 
+# ---------- tawaran "ingat" ----------
+
+def _tawaran_get():
+    raw = db.setelan("wa_tawaran")
+    tawaran = json.loads(raw) if raw else None
+    return tawaran if tawaran and time.time() - tawaran["at"] <= PICK_TTL else None
+
+
+def _tawaran_set(draft_id, salah, benar):
+    db.setelan_set("wa_tawaran", json.dumps({"draft": draft_id, "salah": salah, "benar": benar, "at": time.time()}))
+
+
+def _tawaran_clear():
+    if db.setelan("wa_tawaran"):
+        db.setelan_set("wa_tawaran", "")
+
+
 # ---------- membuat draf ----------
 
 def buat_draf(pesan, fields, sumber, bukti, tambahan=()):
+    _tawaran_clear()  # tawaran "ingat" hanya untuk draf terakhir
     t = pesan["waktu"]
     d = db.add_draft({**fields, "sumber": sumber, "asal": "whatsapp", "bukti": (bukti or "")[:BUKTI_SUARA_MAX if sumber == "suara" else BUKTI_MAX],
                       "pesan_id": pesan["id"], "dikirim_at": t.isoformat(timespec="seconds")})
@@ -322,6 +340,8 @@ def cmd_batal(pesan, _arg):
         return balas(pesan, err)
     if not db.delete_draft(d["id"]):
         return balas(pesan, tw.DRAF_HILANG_WEB)
+    if (_tawaran_get() or {}).get("draft") == d["id"]:
+        _tawaran_clear()
     _pick_clear()
     balas(pesan, tw.draf_dibuang(d, len(db.list_drafts())))
 
@@ -426,12 +446,26 @@ def cmd_catatan(pesan, arg):
         if not isi["kategori"]:
             isi["kategori"], isi["subkategori"] = tebak_kategori(catatan, d["jenis"])
         patch.update({k: isi[k] for k in ("kategori", "subkategori", "dompet")})
-    hasil = belajar.belajar_kata(d["catatan"], catatan) if d["sumber"] in belajar.SUMBER else None
+    lama = d["catatan"]
     d = db.update_draft(d["id"], patch)
     if not d:
         return balas(pesan, tw.DRAF_HILANG_WEB)
+    pelajari = {"suara": belajar.tawaran_kata, "struk": belajar.belajar_struk}.get(d["sumber"])
+    hasil = pelajari(lama, catatan) if pelajari else None
+    _tawaran_clear()
+    if hasil and hasil[0] == "tawar":
+        _tawaran_set(d["id"], *hasil[1:])
     tambahan = tw.kata_dipelajari(hasil) + tw.dari_kebiasaan(bidang=bidang, kunci=kunci)
     balas(pesan, kartu(d, tw.judul_ganti("Catatan"), "catatan", tambahan), d["id"])
+
+
+def cmd_ingat(pesan):
+    tawaran = _tawaran_get()
+    if not tawaran:
+        return balas(pesan, tw.TIDAK_ADA_TAWARAN)
+    _tawaran_clear()
+    belajar.ingat_kata(tawaran["salah"], tawaran["benar"])
+    balas(pesan, tw.diingat(tawaran["salah"], tawaran["benar"]))
 
 
 def cmd_lupakan(pesan, arg):
@@ -628,12 +662,17 @@ PERINTAH_BELAJAR = re.compile(r"\s*(catatan|lupakan)(?:[\s:]+(.*?))?\s*", re.I |
 
 
 def perintah_belajar(pesan, teks):
-    """"catatan <teks>" dan "lupakan <kata>" → True kalau sudah dijawab. Dengan nominal, itu catatan transaksi baru."""
+    """"ingat", "catatan <teks>", dan "lupakan <kata>" → True kalau sudah dijawab. Dengan nominal, atau "catatan" yang
+    diikuti angka ("catatan 2 gelas"), itu catatan transaksi baru."""
+    if norm(teks) == "ingat":
+        log.info("pesan %s: perintah ingat", pesan["id"])
+        cmd_ingat(pesan)
+        return True
     m = PERINTAH_BELAJAR.fullmatch(teks)
     arg = (m[2] or "") if m else ""
-    if not m or parse.bernominal(arg):
+    nama = m[1].lower() if m else ""
+    if not m or parse.bernominal(arg) or (nama == "catatan" and arg[:1].isdigit()):
         return False
-    nama = m[1].lower()
     log.info("pesan %s: perintah %s", pesan["id"], nama)
     (cmd_catatan if nama == "catatan" else cmd_lupakan)(pesan, arg)
     return True
@@ -713,7 +752,6 @@ def on_photo(pesan):
 
 def _draf_foto(pesan, lines):
     t = pesan["waktu"]
-    lines, diganti = belajar.terapkan(lines, "struk")
     r = parse.parse_receipt(lines, t.date())
     dompet, rest = cari_dompet(pesan.get("teks") or "")
     jumlah, catatan, tambahan = r["jumlah"], r["catatan"] or "", []
@@ -730,12 +768,15 @@ def _draf_foto(pesan, lines):
         tambahan.append(tw.STRUK_TANPA_TOTAL)
     elif r["confidence"] == "low" and r["jumlah"]:
         tambahan.append(tw.STRUK_KURANG_YAKIN)
+    catatan, pasangan = belajar.catatan_struk(parse.potong(catatan, 80))
+    if pasangan and not k:
+        k, s = tebak_kategori(catatan, r["jenis"])
     fields = {"jenis": r["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": parse.potong(catatan, 80),
               "tanggal": r["tanggal"], "dompet": dompet,
               "waktu": r["waktu"] or (t.strftime("%H:%M") if r["tanggal"] == t.date().isoformat() else "")}
     fields, bidang, kunci = belajar.pakai_kebiasaan(fields, f"{catatan} {r['catatan']}")
     tambahan += tw.peringatan_nominal({**fields, "sumber": "struk"}, hari_ini())
-    tambahan += tw.dari_kebiasaan([(a, b) for a, b in diganti if b in catatan.lower()], bidang, kunci)
+    tambahan += tw.dari_kebiasaan(bidang=bidang, kunci=kunci, struk=pasangan)
     buat_draf(pesan, fields, "struk", pesan.get("teks") or "", tambahan)
 
 
@@ -788,7 +829,7 @@ def on_voice(pesan):
 
 
 def _draf_suara(pesan, teks):
-    (rapi,), diganti = belajar.terapkan([stt.kata(teks)], "suara")
+    rapi, diganti = belajar.terapkan(stt.kata(teks))
     rapi = stt.angka(stt.angka_dari_kata(rapi))  # bukti tetap transkrip asli
     if not draf_dari_teks(pesan, rapi, "suara", bukti=teks, diganti=diganti):
         balas(pesan, tw.suara_tanpa_nominal(tw.kutipan(teks)))

@@ -84,7 +84,6 @@ def _child(conn, audio_bytes, model_name, threads, hotwords=HOTWORDS):
 EJAAN = [(re.compile(p, re.I), g) for p, g in (
     (r"\b(?:benzen|benzin|bensen|bengsin|bengzin|bensim|ben ?sin)\b", "bensin"),
     (r"\b(?:pertalitet|pertalitnya|pertalit|pertalait|pertalight)\b", "pertalite"),
-    (r"\b(?:ribule|ribuh|rebu|ribo)\b", "ribu"),
     (r"\b(?:fatai|patai|fakai)\b", "pakai"),
     (r"\b(pakai|pake|via) (?:deena|deina|dna)\b", r"\1 dana"),
     (r"\b(pakai|pake|via) (?:oval|oful|opo)\b", r"\1 ovo"),
@@ -94,9 +93,9 @@ EJAAN = [(re.compile(p, re.I), g) for p, g in (
     (r"\blist(?:ip|ik|ek)\b", "listrik"),
     (r"\bpaka[i]?[ -]?i(?:dana|dena)\b", "pakai dana"),
     (r"\b(pakai|pake|via) (?:dena|denah|idena|idana)\b", r"\1 dana"),
-    (r"\b(pakai|pake|via) (?:oto|ozo|otur)\b", r"\1 ovo"),
+    (r"\b(pakai|pake|via) (?:ozo|otur)\b", r"\1 ovo"),
     (r"\b(?:sope ?pay|sopee ?pay|shope ?pay|shopepeay)\b", "shopeepay"),
-    (r"\b(dari|lewat|via|ke) (?:pca|ca|dta)\b", r"\1 bca"),
+    (r"\b(dari|lewat|via|ke) (?:pca|dta)\b", r"\1 bca"),
     (r"\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan) pulut\b", r"\1 puluh"),
 )]
 
@@ -105,6 +104,9 @@ def kata(t):
     """Sebelum angka_dari_kata: ejaan salah dan angka campuran digit dengan kata."""
     for p, g in EJAAN:
         t = p.sub(g, t)
+    # "rebu" dan kawan-kawan hanya berarti ribu sesudah bilangan ("bengkel ribo" dibiarkan)
+    t = re.sub(r"\b(\d+(?:[.,]\d+)*|(?:%s)\b)([ -]?)(?:ribule|ribuh|rebu|ribo)\b" % "|".join(KATA), r"\1\2ribu", t,
+               flags=re.I)
     # "40-lima ribu" = 45 ribu. Bentuk berspasi ("30 delapan ribu") sengaja dibiarkan: kartu draf sudah memperingatkan
     # "Ada 2 angka", dan pengguna yang memutuskan.
     t = re.sub(r"\b([2-9])0-(satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan) (ribu|juta)\b",
@@ -114,10 +116,11 @@ def kata(t):
 
 
 def angka(t):
-    """Sesudah angka_dari_kata: "1 juta 200 ribu" dan "1 juta 500000" jadi satu nominal."""
+    """Sesudah angka_dari_kata: "1 juta 200 ribu" dan "1 juta 500000" jadi satu nominal. Tanpa kata "ribu", hanya enam
+    angka kelipatan seribu yang digabung: "10 juta 2025" atau "2 juta 15000 parkir" tetap dua angka."""
     t = re.sub(r"(?<![\d.,])(\d{1,3}) juta (\d{1,3}) ribu\b", lambda m: f"{int(m[1]) * 1000 + int(m[2])} ribu", t,
                flags=re.I)
-    return re.sub(r"(?<![\d.,])(\d{1,3}) juta (\d{4,6})(?![\d.,])(?! ?(?:ribu|rb))",
+    return re.sub(r"(?<![\d.,])(\d{1,3}) juta ([1-9]\d{2}000)(?![\d.,])(?! ?(?:ribu|rb))",
                   lambda m: str(int(m[1]) * 1_000_000 + int(m[2])), t, flags=re.I)
 
 
