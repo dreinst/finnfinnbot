@@ -4,7 +4,7 @@ import time
 import unittest.mock
 from datetime import datetime, timedelta
 
-from finnfinn import config, db, teks_wa, wa, wachat
+from finnfinn import config, db, wa, wachat
 
 from .wa_bantu import OWNER, WaBase, event
 
@@ -56,7 +56,11 @@ class DrafTest(ChatBase):
         self.assertEqual(db.latest_draft()["dompet"], "BCA")
 
     def test_teks_jadi_draf_lalu_ok_disimpan(self):
-        ts = datetime(2026, 12, 16, 10, 23, tzinfo=config.WIB).timestamp()
+        sekarang = datetime(2026, 12, 16, 10, 23, tzinfo=config.WIB)
+        ts = sekarang.timestamp()
+        hari = unittest.mock.patch.object(wachat, "wib", return_value=sekarang)
+        hari.start()
+        self.addCleanup(hari.stop)
         with unittest.mock.patch.object(wa, "STALE", 10 ** 9):
             mid = self.say("kopi tuku 38rb gopay", ts=ts)
         d = db.list_drafts()[0]
@@ -66,8 +70,7 @@ class DrafTest(ChatBase):
         card = self.last()
         baris = card.split("\n")
         self.assertEqual(baris[:4], ["📝 *Draf baru*", "*Rp 38.000* keluar", "🍽 Makanan & Minuman › Makan di luar", "🗒 Kopi tuku"])
-        self.assertIn(f"💳 GoPay · {'🕙' if wachat.hari_ini().isoformat() == '2026-12-16' else '📅'} "
-                      f"{teks_wa.kapan('2026-12-16', '10:23', wachat.hari_ini())}", baris)
+        self.assertIn("💳 GoPay · 🕙 hari ini 10.23", baris)
         self.assertIn("*ok* simpan · *batal* buang\n✏️ *ubah 40rb* · *kategori* · *dompet bca*", card)
         self.assertEqual(self.waha.sent[-1]["reply_to"], f"false_{OWNER}@c.us_{mid}")
         self.say("ok")
@@ -75,7 +78,7 @@ class DrafTest(ChatBase):
         tx = self.txs()[0]
         self.assertEqual((tx["jumlah"], tx["asal"], tx["sumber"], tx["dompet"], tx["catatan"]), (38000, "whatsapp", "teks", "GoPay", "Kopi tuku"))
         self.assertTrue(self.last().startswith("✅ *Tersimpan*"))
-        self.assertIn("Rp 38.000 keluar · 🍽 Makan di luar\n💳 GoPay · ", self.last())
+        self.assertIn("Rp 38.000 keluar · 🍽 Makan di luar\n💳 GoPay · 🕙 hari ini 10.23\n", self.last())
         self.assertTrue(self.last().endswith("Salah? Balas *hapus*."))
 
     def test_angka_ambigu_dibaca_ribuan(self):

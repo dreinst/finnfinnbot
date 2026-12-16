@@ -153,6 +153,10 @@ def _bulan_dari(d, hari_ini):
     return awal, d.replace(day=calendar.monthrange(d.year, d.month)[1])
 
 
+def nama_bulan(d, hari_ini):
+    return BULAN_FULL[d.month - 1] + (f" {d.year}" if d.year != hari_ini.year else "")
+
+
 def _total_bulan(jenis, d, hari_ini):
     awal, akhir = _bulan_dari(d, hari_ini)
     masuk, keluar = report.sums(awal.isoformat(), akhir.isoformat())[:2]
@@ -215,7 +219,26 @@ def judul_ganti(apa):
     return f"✏️ *{apa} diganti*"
 
 
-def kartu(d, hari_ini, *, judul="", baru="", peringatan=(), dengar="", sesudah=(), jumlah_draf=1):
+def peringatan_tanggal(tanggal, hari_ini):
+    """Untuk struk: tanggal selain hari ini harus kelihatan sebelum disimpan."""
+    try:
+        d = date.fromisoformat(tanggal)
+    except ValueError:
+        return []
+    selisih = (hari_ini - d).days
+    if not selisih:
+        return []
+    if selisih == 1:
+        sebut = "kemarin"
+    elif selisih <= 30:
+        sebut = hari_tanggal(d, hari_ini)
+    else:
+        sebut = f"{d.day} {BULAN[d.month - 1]}" + (f" {d.year}" if d.year != hari_ini.year else "") + f", {selisih} hari lalu"
+    return [f"⚠️ Tanggal struk {sebut}.",
+            "Dicatat di tanggal itu, bukan hari ini. Kalau salah, ubah tanggalnya di web."]
+
+
+def kartu(d, hari_ini, *, judul="", baru="", peringatan=(), dengar="", jumlah_draf=1):
     """baru = baris yang baru diubah: "nominal" | "jenis" | "kategori" | "dompet"."""
     def tanda(*nama):
         return " (baru)" if baru in nama else ""
@@ -230,7 +253,8 @@ def kartu(d, hari_ini, *, judul="", baru="", peringatan=(), dengar="", sesudah=(
         lines.append(f"🗒 {bersih(d['catatan'])}")
     jam = "🕙" if d["tanggal"] == hari_ini.isoformat() else "📅"
     lines.append(f"💳 {d['dompet'] or '_belum dipilih_'}{tanda('dompet')} · {jam} {kapan(d['tanggal'], d['waktu'], hari_ini)}")
-    lines += sesudah
+    if d["sumber"] == "struk":
+        lines += peringatan_tanggal(d["tanggal"], hari_ini)
     lines.append("")
     if not d["jumlah"]:
         lines.append("Balas nominalnya, misalnya *ubah 38rb*.")
@@ -252,8 +276,24 @@ def dibaca_ribuan(angka, jumlah):
 SALAH_HAPUS = "Salah? Balas *hapus*."
 
 
+def _tersimpan_tanggal_lain(tx, d, hari_ini):
+    """Total hari ini tidak berubah, jadi yang ditampilkan total bulan tanggal catatan itu."""
+    rincian = [f"💳 {tx['dompet']}"] if tx["dompet"] else []
+    if tx["catatan"]:
+        rincian.append(f"🗒 {potong(bersih(tx['catatan']), 30)}")
+    lines = [f"✅ *Tersimpan di {hari_tanggal(d, hari_ini)}*",
+             f"{rp(tx['jumlah'])} {tx['jenis']} · {label_kategori_pendek(tx['kategori'], tx['subkategori'])}"]
+    if rincian:
+        lines.append(" · ".join(rincian))
+    lines += ["", f"{nama_bulan(d, hari_ini)} {tx['jenis']} jadi *{rp(_total_bulan(tx['jenis'], d, hari_ini))}*",
+              "Bukan hari ini, jadi total hari ini tidak berubah.", "", SALAH_HAPUS]
+    return "\n".join(lines)
+
+
 def tersimpan(tx, hari_ini):
     d = date.fromisoformat(tx["tanggal"])
+    if d != hari_ini:
+        return _tersimpan_tanggal_lain(tx, d, hari_ini)
     bulan = BULAN_FULL[hari_ini.month - 1]
     dompet = [f"💳 {tx['dompet']}"] if tx["dompet"] else []
     lines = ["✅ *Tersimpan*",
@@ -339,7 +379,9 @@ def _item_tx(tx, hari_ini):
 
 def _total_sesudah(tx, hari_ini):
     d = date.fromisoformat(tx["tanggal"])
-    return f"{BULAN_FULL[d.month - 1]} {tx['jenis']} jadi {rp(_total_bulan(tx['jenis'], d, hari_ini))}"
+    peringatan = [] if d == hari_ini else [f"⚠️ Ini catatan {hari_tanggal(d, hari_ini)}."]
+    return "\n".join(peringatan + [f"{nama_bulan(d, hari_ini)} {tx['jenis']} jadi "
+                                   f"{rp(_total_bulan(tx['jenis'], d, hari_ini))}"])
 
 
 def dipindah_ke_sampah(tx, hari_ini):

@@ -1,10 +1,11 @@
 """Teks chat WhatsApp: alias dompet, peringatan nominal, catatan, daftar kategori, laporan."""
 import itertools
+import os
 import unittest
 import unittest.mock
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 
-from finnfinn import db, stt, teks_wa, wachat
+from finnfinn import config, db, ocr, stt, teks_wa, wachat
 
 from .test_wachat import ChatBase
 from .wa_bantu import event
@@ -237,3 +238,41 @@ class DompetTakDikenalTest(ChatBase):
                                       "Lainnya: OVO, DANA, ShopeePay, BRI, BNI, Mandiri.\n"
                                       "Contoh: *dompet gopay*. Kosongkan: *dompet kosong*.")
         self.assertEqual(db.latest_draft()["dompet"], "")
+
+
+class TanggalLainTest(ChatBase):
+    def setUp(self):
+        super().setUp()
+        sekarang = datetime(2026, 12, 16, 20, 0, tzinfo=config.WIB)
+        patch = unittest.mock.patch.object(wachat, "wib", return_value=sekarang)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def struk(self):
+        with open(os.path.join(os.path.dirname(__file__), "fixtures", "receipts", "01.txt")) as f:
+            baris = [x.rstrip("\n") for x in f]
+        self.waha.files["gufinn/struk.jpg"] = b"\xff\xd8struk"
+        with unittest.mock.patch.object(ocr, "run", return_value=baris):
+            self.post_event(event(f"T{next(_ids):05d}", "", message={"imageMessage": {"caption": ""}}, hasMedia=True,
+                                  media={"url": "http://localhost:3000/api/files/gufinn/struk.jpg",
+                                         "mimetype": "image/jpeg"}))
+
+    def test_struk_lama_terlihat_di_kartu_dan_sesudah_disimpan(self):
+        self.struk()
+        self.assertIn("📅 Min, 6 Sep", self.last())
+        self.assertIn("⚠️ Tanggal struk 6 Sep, 101 hari lalu.\nDicatat di tanggal itu, bukan hari ini. "
+                      "Kalau salah, ubah tanggalnya di web.", self.last())
+        self.say("ok")
+        teks = self.last()
+        self.assertTrue(teks.startswith("✅ *Tersimpan di Min, 6 Sep*\n"), teks)
+        self.assertIn("September keluar jadi *Rp 87.500*\nBukan hari ini, jadi total hari ini tidak berubah.", teks)
+        self.assertNotIn("Hari ini keluar", teks)
+        self.say("hapus")
+        self.assertIn("⚠️ Ini catatan Min, 6 Sep.\nSeptember keluar jadi Rp 0", self.last())
+
+    def test_peringatan_menurut_jarak(self):
+        hari = date(2026, 12, 16)
+        self.assertEqual(teks_wa.peringatan_tanggal("2026-12-16", hari), [])
+        for tanggal, sebut in (("2026-12-15", "kemarin"), ("2026-12-06", "Min, 6 Des"),
+                               ("2025-12-06", "6 Des 2025, 375 hari lalu")):
+            self.assertEqual(teks_wa.peringatan_tanggal(tanggal, hari)[0], f"⚠️ Tanggal struk {sebut}.")
