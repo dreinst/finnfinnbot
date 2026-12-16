@@ -64,6 +64,7 @@ def alert(text, *, teks_wa=None):
                 return
             _alert_at = now
         if lewat_wa:
+            db.meta_set("wa_pilih", "")  # daftar kategori tidak lagi jadi pesan terakhir
             wa.send_text(config.WA_OWNERS[0], wa.html_ke_wa(teks_wa or text), wajib=True)
         else:
             tg.tg_send(config.FIRST_OWNER, text)

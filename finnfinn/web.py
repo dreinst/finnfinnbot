@@ -568,6 +568,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(429, {"error": "Coba kirim pesan uji lagi sebentar."})
             try:
                 uji = teks_wa.pesan_uji(wa.pengaturan("laporan_harian"), wa.pengaturan("pengingat_tagihan"))
+                db.meta_set("wa_pilih", "")
                 wa.send_text(config.WA_OWNERS[0], uji, wajib=True)
                 return self._json(200, {"ok": True})
             except wa.WaNonaktif:

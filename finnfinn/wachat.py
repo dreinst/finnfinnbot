@@ -159,7 +159,9 @@ def kartu(d, judul="", baru="", tambahan=()):
                     jumlah_draf=len(db.list_drafts()))
 
 
-def balas(pesan, text, draft_id=None):
+def balas(pesan, text, draft_id=None, daftar=False):
+    if not daftar:  # angka hanya berarti pilihan kalau pesan Gufinn terakhir memang daftar kategori
+        _pick_clear()
     pesan["balasan"].append(partial(_kirim_balasan, pesan["nomor"], pesan.get("reply_id"), text, draft_id))
 
 
@@ -257,7 +259,7 @@ def _pick_clear():
 
 def daftar_kategori(pesan, d, leaves, judul):
     _pick_set(d["id"], leaves)
-    balas(pesan, tw.daftar_kategori(leaves, judul), d["id"])
+    balas(pesan, tw.daftar_kategori(leaves, judul), d["id"], daftar=True)
 
 
 def pasang_kategori(pesan, d, c):
@@ -368,7 +370,7 @@ def pilih_nomor(pesan, n):
         _pick_clear()
         return balas(pesan, tw.DRAF_HILANG)
     if not 1 <= n <= len(pick["ids"]):
-        return balas(pesan, tw.pilih_nomor(len(pick["ids"])), d["id"])
+        return balas(pesan, tw.pilih_nomor(len(pick["ids"])), d["id"], daftar=True)
     c = next((c for c in db.categories() if c["id"] == pick["ids"][n - 1]), None)
     if c is None or c["jenis"] != d["jenis"]:
         return balas(pesan, tw.KATEGORI_BERUBAH, d["id"])
@@ -453,6 +455,7 @@ def _teks_tautan_masuk():
 
 def kirim_tautan_masuk(nomor):
     wa.send_text(nomor, _teks_tautan_masuk())
+    _pick_clear()
     log.info("tautan masuk web dikirim")
 
 
@@ -508,8 +511,11 @@ def on_text(pesan, teks):
     if not t:
         return
     pick = _pick_get()
-    if pick and re.fullmatch(r"\d{1,2}", t):
-        return pilih_nomor(pesan, int(t))
+    if re.fullmatch(r"\d{1,2}", t):
+        if pick:
+            return pilih_nomor(pesan, int(t))
+        # isi yang masih ada di sini berarti daftarnya sudah lewat waktu
+        return balas(pesan, tw.DAFTAR_KEDALUWARSA if db.meta_get("wa_pilih") else tw.ANGKA_SAJA)
     name, arg = perintah(t, pesan)
     if name:
         log.info("pesan %s: perintah %s", pesan["id"], name)

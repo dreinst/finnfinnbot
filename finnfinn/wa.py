@@ -457,6 +457,7 @@ def send_owners(text):
     """Kirim ke tiap pemilik. Ulangan hanya aman kalau semua kiriman pasti gagal."""
     global _send_error_at
     errs = []
+    db.meta_set("wa_pilih", "")  # laporan atau pengingat: daftar kategori tidak lagi jadi pesan terakhir
     owners = dict.fromkeys(config.WA_OWNERS)
     for nomor in owners:
         try:

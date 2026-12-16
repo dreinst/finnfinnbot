@@ -434,6 +434,8 @@ Contoh: *kopi 38rb gopay*
 atau kirim foto struk.
 Ketik *menu* untuk semua perintah."""
 
+ANGKA_SAJA = """Angka saja belum cukup.
+Kirim seperti *kopi 25rb*, atau balas *kategori* dulu kalau mau memilih kategori."""
 TIDAK_ADA_DRAF = "👌 Tidak ada draf yang menunggu. Kirim catatan dulu, misalnya *kopi 38rb gopay*."
 DRAF_KOSONG = "👌 Tidak ada draf yang menunggu."
 DRAF_KUTIPAN_HILANG = "Draf itu sudah disimpan atau dibuang. Balas *draf* untuk melihat sisanya."

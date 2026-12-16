@@ -191,3 +191,35 @@ class HapusTest(ChatBase):
         self.assertEqual(db.list_drafts(), [])
         self.assertEqual([t["jumlah"] for t in self.txs()], [5000])
         self.assertIn("Draf dibuang", self.last())
+
+
+class AngkaSajaTest(SuaraBase):
+    def test_angka_sesudah_daftar_draf_tidak_memilih_kategori(self):
+        self.say("sesuatu 50rb")
+        self.say("kategori")
+        self.say("draf")
+        self.say("2")
+        self.assertTrue(self.last().startswith("Angka saja belum cukup."), self.last())
+        self.assertEqual(db.latest_draft()["kategori"], "")
+
+    def test_balasan_lain_dan_suara_menutup_daftar(self):
+        for tutup in (lambda: self.say("kopi 5rb"), lambda: self.voice("halo apa kabar")):
+            self.say("sesuatu 50rb")
+            self.say("kategori")
+            tutup()
+            self.say("2")
+            self.assertIn("Angka saja", self.last())
+
+    def test_nomor_di_luar_daftar_masih_bisa_diulang(self):
+        self.say("sesuatu 50rb")
+        self.say("kategori")
+        self.say("99")
+        self.say("5")
+        self.assertEqual(db.latest_draft()["subkategori"], "Parkir")
+
+    def test_daftar_kedaluwarsa(self):
+        self.say("sesuatu 50rb")
+        self.say("kategori")
+        with unittest.mock.patch.object(wachat, "PICK_TTL", -1):
+            self.say("2")
+        self.assertIn("kedaluwarsa", self.last())
