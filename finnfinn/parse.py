@@ -77,12 +77,13 @@ def guess_jenis(text):
     return "masuk" if re.search(r"^\s*\+\s*\d", text) or MASUK_RE.search(text) else "keluar"
 
 
+def _cocok_kategori(text, jenis):
+    return next(((k, s) for rx, k, s in (MASUK_MAP if jenis == "masuk" else KELUAR_MAP) if rx.search(text)), None)
+
+
 def guess_kategori(text, jenis="keluar"):
     """→ (kategori, subkategori); keluar without a hit → (None, None), masuk → Lainnya."""
-    for rx, k, s in (MASUK_MAP if jenis == "masuk" else KELUAR_MAP):
-        if rx.search(text):
-            return k, s
-    return ("Lainnya", "Umum") if jenis == "masuk" else (None, None)
+    return _cocok_kategori(text, jenis) or (("Lainnya", "Umum") if jenis == "masuk" else (None, None))
 
 
 def _blank(s, spans):
@@ -120,8 +121,13 @@ def parse_text(text, today):
         cuts.append(amt["span"])
     jenis = guess_jenis(rest)
     cuts += [m.span() for m in TYPE_RE.finditer(rest)]
+    segmen = ""
+    if amt["span"]:  # kategori dicari dulu di potongan milik nominal terpilih, sesudah angka sebelumnya
+        a, b = amt["span"]
+        awal = max((m.end() for m in AMOUNT_RE.finditer(rest) if m.end() <= a), default=0)
+        segmen = _blank(s, cuts)[awal:b]
     rest = _blank(s, cuts)
-    kategori, sub = guess_kategori(rest, jenis)
+    kategori, sub = _cocok_kategori(segmen, jenis) or guess_kategori(rest, jenis)
     catatan = " ".join(rest.split()).strip(" +-–—,.:;|")[:80].rstrip()
     return {"jumlah": amt["jumlah"], "ambiguous": amt["ambiguous"], "multiple": amt["multiple"], "error": amt["error"],
             "catatan": catatan[:1].upper() + catatan[1:], "jenis": jenis, "tanggal": tanggal.isoformat(),

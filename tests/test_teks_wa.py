@@ -98,3 +98,20 @@ class PeringatanTest(SuaraBase):
         self.voice("kopi 3088 ribu")
         self.say("ubah 47rb")
         self.assertNotIn("⚠️", self.last())
+
+
+class KategoriAngkaTest(SuaraBase):
+    def test_kategori_ikut_nominal_yang_dipakai(self):
+        self.say("parkir 5rb sama bensin 50rb")
+        self.assertEqual(db.latest_draft()["subkategori"], "Parkir")
+        self.voice("Parkir lima ribu sama bensin lima puluh ribu")
+        d = db.latest_draft()
+        self.assertEqual((d["jumlah"], d["subkategori"]), (5000, "Parkir"))
+        self.assertIn("⚠️ Ada 2 angka: 5.000 dan 50.000. Kupakai *Rp 5.000*.\n"
+                      "Kalau salah, balas *ubah 50rb*. Yang satu lagi kirim sebagai catatan baru.", self.last())
+
+    def test_tanpa_kata_kunci_di_potongan_cari_di_seluruh_teks(self):
+        for teks, sub in (("25rb makan siang", "Makan di luar"), ("beli 2 kopi 50rb", "Makan di luar"),
+                          ("30 8 ribu kopi", "Makan di luar")):
+            self.say(teks)
+            self.assertEqual(db.latest_draft()["subkategori"], sub, teks)

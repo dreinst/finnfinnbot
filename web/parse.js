@@ -72,9 +72,13 @@ export function guessJenis(text) {
   return /^\s*\+\s*\d/.test(text) || MASUK_RE.test(text) ? 'masuk' : 'keluar';
 }
 
-export function guessKategori(text, jenis = 'keluar') {
+function cocokKategori(text, jenis) {
   for (const [rx, k, s] of jenis === 'masuk' ? MASUK_MAP : KELUAR_MAP) if (rx.test(text)) return [k, s];
-  return jenis === 'masuk' ? ['Lainnya', 'Umum'] : [null, null];
+  return null;
+}
+
+export function guessKategori(text, jenis = 'keluar') {
+  return cocokKategori(text, jenis) || (jenis === 'masuk' ? ['Lainnya', 'Umum'] : [null, null]);
 }
 
 function blank(s, spans) {
@@ -112,8 +116,14 @@ export function parseText(text, todayIso) {
   if (amt.span) cuts.push(amt.span);
   const jenis = guessJenis(rest);
   for (const m of rest.matchAll(TYPE_RE)) cuts.push([m.index, m.index + m[0].length]);
+  let segmen = '';
+  if (amt.span) { // kategori dicari dulu di potongan milik nominal terpilih, sesudah angka sebelumnya
+    const [a, b] = amt.span;
+    const awal = Math.max(0, ...[...rest.matchAll(AMOUNT_RE)].map((m) => m.index + m[0].length).filter((end) => end <= a));
+    segmen = blank(s, cuts).slice(awal, b);
+  }
   rest = blank(s, cuts);
-  const [kategori, sub] = guessKategori(rest, jenis);
+  const [kategori, sub] = cocokKategori(segmen, jenis) || guessKategori(rest, jenis);
   const trimRx = /^[ +\-–—,.:;|]+|[ +\-–—,.:;|]+$/g;
   const catatan = rest.trim().split(/\s+/).join(' ').replace(trimRx, '').slice(0, 80).replace(/\s+$/, '');
   return { jumlah: amt.jumlah, ambiguous: amt.ambiguous, multiple: amt.multiple, error: amt.error,
