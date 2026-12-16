@@ -706,10 +706,33 @@ def _rentang(a, b):
     return f"{kiri}-{b.day} {BULAN[b.month - 1]}"
 
 
+AJAKAN_CATAT = "Ketik saja pengeluaranmu, misalnya *makan siang 25rb*. Foto struk dan pesan suara juga bisa."
+
+
+def _ringkas_lalu(frm, to, nama):
+    """Ringkasan periode sebelumnya untuk laporan yang masih kosong, atau [] kalau periode itu juga kosong."""
+    masuk, keluar, cat, _ = report.sums(frm.isoformat(), to.isoformat())
+    if not masuk and not keluar:
+        return []
+    lines = ["", f"*{nama}*"]
+    if masuk:
+        lines.append(f"Masuk {rp(masuk)}")
+    if keluar:
+        lines.append(f"Keluar {rp(keluar)} · {sum(r['n'] for r in cat)} catatan")
+        k, v = max(_per_kategori(cat).items(), key=lambda kv: kv[1])
+        lines.append(f"Paling banyak {ikon(k)} {k} {rp(v)}")
+    return lines
+
+
 def mingguan(senin, sampai, terjadwal=False):
     """sampai = hari terakhir yang ditampilkan; hari yang belum terjadi tidak ikut."""
     masuk, keluar, cat, day = report.sums(senin.isoformat(), sampai.isoformat())
     judul = "Laporan mingguan" if terjadwal else "Minggu ini"
+    if not masuk and not keluar:
+        lalu = senin - timedelta(7)
+        return "\n".join([f"📆 *{judul}, {_rentang(senin, sampai)}*", "Belum ada catatan minggu ini.",
+                          *_ringkas_lalu(lalu, lalu + timedelta(6), f"Minggu lalu, {_rentang(lalu, lalu + timedelta(6))}"),
+                          "", AJAKAN_CATAT])
     lines = [f"📆 *{judul}, {_rentang(senin, sampai)}*", f"Keluar *{rp(keluar)}*"]
     if masuk:
         lines.append(f"Masuk {rp(masuk)}")
@@ -755,6 +778,12 @@ def bulanan(year, month, hari_ini=None):
     masuk, keluar, cat, day = report.sums(awal.isoformat(), sampai.isoformat())
     nama = BULAN_FULL[month - 1]
     lines = [f"🗓 *{nama} {year}, sampai tgl {sampai.day}*" if hari_ini else f"🗓 *Laporan bulanan, {nama} {year}*"]
+    if not masuk and not keluar:
+        lalu = awal - timedelta(1)
+        lines.append(f"Belum ada catatan {'bulan ini' if hari_ini else f'di {nama}'}.")
+        lines += _ringkas_lalu(lalu.replace(day=1), lalu, f"{BULAN_FULL[lalu.month - 1]} {lalu.year}")
+        lines += _baris_anggaran(sampai, "Anggaran") if hari_ini else []
+        return "\n".join(lines + ["", AJAKAN_CATAT])
     if masuk:
         lines.append(f"Masuk {rp(masuk)}")
     lines.append(f"Keluar *{rp(keluar)}*")
