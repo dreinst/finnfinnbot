@@ -4,6 +4,7 @@ dan tidak mengubah data.
 Aturan teks: satu informasi per baris, sasaran paling banyak 34 karakter terlihat, perintah ditulis *tebal*.
 """
 import calendar
+import itertools
 import re
 import statistics
 from datetime import date, timedelta
@@ -356,8 +357,45 @@ SAMPAH_KOSONG = "Sampah kosong untuk catatan dari WhatsApp."
 
 # ---------- kategori dan dompet ----------
 
+LEBAR_DAFTAR = 36
+PILIH_KATEGORI = "🏷 *Pilih kategori*, balas nomornya"
+PILIH_KATEGORI_DULU = "🏷 *Pilih kategori dulu*, balas nomornya"
+BEBERAPA_COCOK = "🏷 *Ada beberapa yang cocok*, balas nomornya"
+BELUM_ADA_KATEGORI = "🏷 *Kategori itu belum ada.* Pilih nomornya"
+
+
 def daftar_kategori(leaves, judul):
-    return "\n".join([judul] + [f"{n}. {c['kategori']} › {c['subkategori']}" for n, c in enumerate(leaves, 1)])
+    """Satu baris per kategori; nomor mengikuti urutan leaves supaya pilihan nomor tetap cocok."""
+    induk = {}
+    for c in leaves:
+        induk.setdefault(c["subkategori"], set()).add(c["kategori"])
+    lines, sendiri = [judul], 0  # sendiri = jumlah kategori "Umum" di baris terakhir
+    for kategori, grup in itertools.groupby(enumerate(leaves, 1), key=lambda x: x[1]["kategori"]):
+        grup, lambang = list(grup), ikon(kategori)
+        if len(grup) == 1 and grup[0][1]["subkategori"] == "Umum":
+            isi = f"{lambang} {grup[0][0]} {kategori}"
+            if sendiri == 1 and len(f"{lines[-1]} · {isi}") <= LEBAR_DAFTAR:
+                lines[-1] += f" · {isi}"
+                sendiri = 2
+            else:
+                lines.append(isi)
+                sendiri = 1
+            continue
+        sendiri, baris = 0, ""
+        for n, c in grup:
+            sub = c["subkategori"]
+            nama = nama_leaf(kategori, sub)
+            if sub != "Umum" and len(induk[sub]) > 1:
+                nama = f"{sub} ({kategori})"
+            if baris and len(f"{baris} · {n} {nama}") <= LEBAR_DAFTAR:
+                baris += f" · {n} {nama}"
+                continue
+            if baris:
+                lines.append(baris)
+            baris = f"{lambang} {n} {nama}"
+        lines.append(baris)
+    contoh = "gaji" if leaves and leaves[0]["jenis"] == "masuk" else "parkir"
+    return "\n".join(lines + [f"Atau ketik namanya, misalnya *{contoh}*."])
 
 
 TULIS_DOMPET = "Tulis nama dompetnya, misalnya *dompet bca*."

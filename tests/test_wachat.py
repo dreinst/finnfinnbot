@@ -121,7 +121,7 @@ class DrafTest(ChatBase):
         self.assertIn("Kategori belum ketemu", self.last())
         self.say("ok")
         self.assertEqual(self.txs(), [])
-        self.assertTrue(self.last().startswith("Pilih kategori dulu ya, balas nomornya:\n1. Makanan & Minuman › Makan di luar"))
+        self.assertTrue(self.last().startswith("🏷 *Pilih kategori dulu*, balas nomornya\n🍽 1 Makan di luar · 2 Groceries\n"))
         self.say("5")  # 5. Transportasi › Parkir
         self.assertEqual(db.list_drafts()[0]["subkategori"], "Parkir")
         self.say("oke")
@@ -130,7 +130,7 @@ class DrafTest(ChatBase):
     def test_kategori_dengan_nama_dan_daftar_sempit(self):
         self.say("sesuatu 50rb")
         self.say("kategori transportasi")
-        self.assertEqual(self.last().split("\n")[1:], ["1. Transportasi › BBM", "2. Transportasi › Ojek-Taxi", "3. Transportasi › Parkir"])
+        self.assertEqual(self.last().split("\n")[1:-1], ["🚗 1 BBM · 2 Ojek-Taxi · 3 Parkir"])
         self.say("ojek-taxi")
         self.assertEqual(db.list_drafts()[0]["subkategori"], "Ojek-Taxi")
         self.say("kategori listrk")  # salah ketik ringan

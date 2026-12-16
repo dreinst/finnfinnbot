@@ -275,7 +275,7 @@ def cmd_simpan(pesan, _arg):
     if not d["jumlah"]:
         return balas(pesan, tw.NOMINAL_BELUM, d["id"])
     if not lengkap(d):
-        return daftar_kategori(pesan, d, _leaves(d["jenis"]), "Pilih kategori dulu ya, balas nomornya:")
+        return daftar_kategori(pesan, d, _leaves(d["jenis"]), tw.PILIH_KATEGORI_DULU)
     tx = db.commit_draft(d["id"], _tx(d))
     if tx is None:
         return balas(pesan, tw.DRAF_HILANG_WEB)
@@ -350,13 +350,13 @@ def cmd_kategori(pesan, arg):
     if err:
         return balas(pesan, err)
     if not arg:
-        return daftar_kategori(pesan, d, _leaves(d["jenis"]), "Pilih kategori, balas nomornya:")
+        return daftar_kategori(pesan, d, _leaves(d["jenis"]), tw.PILIH_KATEGORI)
     found = cari_kategori(arg, d["jenis"])
     if len(found) == 1:
         return pasang_kategori(pesan, d, found[0])
     if found:
-        return daftar_kategori(pesan, d, found, "Ada beberapa yang cocok, balas nomornya:")
-    daftar_kategori(pesan, d, _leaves(d["jenis"]), "Kategori itu belum ada. Pilih salah satu, balas nomornya:")
+        return daftar_kategori(pesan, d, found, tw.BEBERAPA_COCOK)
+    daftar_kategori(pesan, d, _leaves(d["jenis"]), tw.BELUM_ADA_KATEGORI)
 
 
 def pilih_nomor(pesan, n):
@@ -514,7 +514,7 @@ def on_text(pesan, teks):
         if len(found) == 1:
             return pasang_kategori(pesan, d, found[0])
         if found:
-            return daftar_kategori(pesan, d, found, "Ada beberapa yang cocok, balas nomornya:")
+            return daftar_kategori(pesan, d, found, tw.BEBERAPA_COCOK)
     if not draf_dari_teks(pesan, teks):
         petunjuk(pesan)
 

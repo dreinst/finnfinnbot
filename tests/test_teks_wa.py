@@ -4,7 +4,7 @@ import unittest
 import unittest.mock
 from datetime import timedelta
 
-from finnfinn import db, stt, wachat
+from finnfinn import db, stt, teks_wa, wachat
 
 from .test_wachat import ChatBase
 from .wa_bantu import event
@@ -143,3 +143,28 @@ class CatatanSuaraTest(SuaraBase):
         self.assertTrue(catatan.endswith("enak…"), catatan)
         self.say("kopi 20rb bayar")
         self.assertEqual(db.latest_draft()["catatan"], "Kopi")
+
+
+class DaftarKategoriTest(ChatBase):
+    def test_daftar_bawaan_ringkas(self):
+        self.say("sesuatu 50rb")
+        self.say("kategori")
+        self.assertEqual(self.last(), "\n".join([
+            "🏷 *Pilih kategori*, balas nomornya",
+            "🍽 1 Makan di luar · 2 Groceries",
+            "🚗 3 BBM · 4 Ojek-Taxi · 5 Parkir",
+            "🧾 6 Listrik · 7 Internet · 8 Pulsa",
+            "🛍 9 Pakaian · 10 Elektronik",
+            "💊 11 Kesehatan · 🎬 12 Hiburan",
+            "📚 13 Pendidikan · 🏠 14 Rumah Tangga",
+            "🏷 15 Lainnya",
+            "Atau ketik namanya, misalnya *parkir*."]))
+        self.say("masuk")
+        self.say("kategori")
+        self.assertIn("\n💼 1 Gaji · 🎁 2 Bonus\n📈 3 Investasi · 🏷 4 Lainnya\n", self.last())
+
+    def test_subkategori_kembar_disebut_kategorinya(self):
+        leaves = [{"jenis": "keluar", "kategori": k, "subkategori": s} for k, s in
+                  (("Belanja", "Online"), ("Tagihan", "Online"))]
+        self.assertEqual(teks_wa.daftar_kategori(leaves, "x").split("\n")[1:3],
+                         ["🛍 1 Online (Belanja)", "🧾 2 Online (Tagihan)"])
