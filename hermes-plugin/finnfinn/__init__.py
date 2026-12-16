@@ -1,6 +1,6 @@
-"""Finn Finn tools for Hermes — owner-only (locked in gatekeeper by Telegram id, not role).
+"""Gufinn tools for Hermes: owner-only (locked in the gatekeeper, not by role).
 
-Reads/writes the same SQLite file the Finn Finn bot uses. Kept intentionally
+Reads/writes the same SQLite file Gufinn uses. Kept intentionally
 separate from the finnfinn/ package (different Python version, different
 process) — plain sqlite3, mirroring its schema rather than importing it.
 """
@@ -20,6 +20,15 @@ def _connect():
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA busy_timeout=5000")
     return con
+
+
+def _kolom(con):
+    return {r["name"] for r in con.execute("PRAGMA table_info(transactions)")}
+
+
+def _hidup(con):
+    """Saringan baris Sampah. Kosong untuk database lama yang belum punya kolom deleted_at (semua barisnya hidup)."""
+    return " AND deleted_at IS NULL" if "deleted_at" in _kolom(con) else ""
 
 
 def _range(periode):
@@ -44,7 +53,8 @@ def finnfinn_ringkasan(args, **_):
     kat = (args.get("kategori") or "").strip()
     con = _connect()
     try:
-        q = "SELECT jenis,kategori,subkategori,SUM(jumlah) jumlah,COUNT(*) n FROM transactions WHERE tanggal BETWEEN ? AND ?"
+        hidup = _hidup(con)
+        q = "SELECT jenis,kategori,subkategori,SUM(jumlah) jumlah,COUNT(*) n FROM transactions WHERE tanggal BETWEEN ? AND ?" + hidup
         p = [a.isoformat(), b.isoformat()]
         if kat:
             q += " AND kategori LIKE ?"
@@ -53,7 +63,7 @@ def finnfinn_ringkasan(args, **_):
         tx = []
         if args.get("detail"):
             tq = ("SELECT id,tanggal,waktu,jenis,jumlah,kategori,subkategori,catatan FROM transactions "
-                  "WHERE tanggal BETWEEN ? AND ?")
+                  "WHERE tanggal BETWEEN ? AND ?" + hidup)
             tp = [a.isoformat(), b.isoformat()]
             if kat:
                 tq += " AND kategori LIKE ?"
@@ -74,8 +84,7 @@ def finnfinn_daftar_transaksi(args, **_):
     jenis = args.get("jenis")
     periode = args.get("periode")
     limit = max(1, min(int(args.get("limit") or 20), 200))
-    q = "SELECT id,tanggal,waktu,jenis,jumlah,kategori,subkategori,catatan,sumber FROM transactions WHERE 1=1"
-    p = []
+    q, p = "", []
     if periode in PERIODE:
         a, b = _range(periode)
         q += " AND tanggal BETWEEN ? AND ?"
@@ -88,6 +97,8 @@ def finnfinn_daftar_transaksi(args, **_):
         p.append(jenis)
     con = _connect()
     try:
+        q = ("SELECT id,tanggal,waktu,jenis,jumlah,kategori,subkategori,catatan,sumber FROM transactions WHERE 1=1"
+             + _hidup(con) + q)
         rows = [dict(r) for r in con.execute(q + " ORDER BY tanggal DESC, waktu DESC, id DESC LIMIT ?", p + [limit])]
     finally:
         con.close()
@@ -101,15 +112,18 @@ def finnfinn_ubah_kategori(args, **_):
         return json.dumps({"ok": False, "error": "transaksi_id, kategori, subkategori wajib diisi"})
     con = _connect()
     try:
-        tx = con.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
+        hidup = _hidup(con)
+        tx = con.execute("SELECT * FROM transactions WHERE id=?" + hidup, (tx_id,)).fetchone()
         if not tx:
-            return json.dumps({"ok": False, "error": "transaksi tidak ditemukan"})
-        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=?",
+            ada = con.execute("SELECT 1 FROM transactions WHERE id=?", (tx_id,)).fetchone()
+            return json.dumps({"ok": False, "error": "transaksi ada di Sampah, pulihkan dulu di web" if ada
+                               else "transaksi tidak ditemukan"})
+        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=? AND aktif=1",
                            (tx["jenis"], kategori, sub)).fetchone()
         if not leaf:
             return json.dumps({"ok": False, "error": f"kategori '{kategori} › {sub}' tidak ada untuk jenis {tx['jenis']}"})
-        con.execute("UPDATE transactions SET kategori=?, subkategori=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
-                   (kategori, sub, tx_id))
+        con.execute("UPDATE transactions SET kategori=?, subkategori=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
+                    "WHERE id=?" + hidup, (kategori, sub, tx_id))
         row = dict(con.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone())
     finally:
         con.close()
@@ -139,8 +153,10 @@ def finnfinn_catat_transaksi(args, **_):
     jumlah = args.get("jumlah")
     kategori, sub = (args.get("kategori") or "").strip(), (args.get("subkategori") or "").strip()
     catatan = (args.get("catatan") or "").strip()[:80]
-    tanggal = args.get("tanggal") or dt.datetime.now(WIB).date().isoformat()
-    waktu = args.get("waktu") or dt.datetime.now(WIB).strftime("%H:%M")
+    sekarang = dt.datetime.now(WIB)
+    tanggal = args.get("tanggal") or sekarang.date().isoformat()
+    # tanggal lampau tanpa jam: jangan diisi jam sekarang
+    waktu = args.get("waktu") or (sekarang.strftime("%H:%M") if tanggal == sekarang.date().isoformat() else "")
     if jenis not in ("masuk", "keluar"):
         return json.dumps({"ok": False, "error": "jenis harus 'masuk' atau 'keluar'"})
     if not isinstance(jumlah, int) or not 1 <= jumlah <= 100_000_000_000:
@@ -153,7 +169,7 @@ def finnfinn_catat_transaksi(args, **_):
         return json.dumps({"ok": False, "error": "tanggal harus format YYYY-MM-DD"})
     con = _connect()
     try:
-        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=?",
+        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=? AND aktif=1",
                            (jenis, kategori, sub)).fetchone()
         if not leaf:
             return json.dumps({"ok": False, "error": f"kategori '{kategori} › {sub}' tidak ada untuk jenis {jenis}. "
@@ -173,21 +189,24 @@ def finnfinn_hapus_transaksi(args, **_):
         return json.dumps({"ok": False, "error": "transaksi_id wajib diisi"})
     con = _connect()
     try:
-        tx = con.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
-        if not tx:
-            return json.dumps({"ok": False, "error": "transaksi tidak ditemukan"})
-        deleted = dict(tx)
-        con.execute("DELETE FROM transactions WHERE id=?", (tx_id,))
+        if "deleted_at" not in _kolom(con):
+            return json.dumps({"ok": False, "error": "database Gufinn belum diperbarui, hapus lewat web"})
+        # format waktu sama dengan db.delete_tx supaya pulihkan, daftar, dan bersihkan Sampah tetap benar
+        cur = con.execute("UPDATE transactions SET deleted_at=datetime('now') WHERE id=? AND deleted_at IS NULL", (tx_id,))
+        if cur.rowcount != 1:
+            return json.dumps({"ok": False, "error": "transaksi tidak ditemukan atau sudah di Sampah"})
+        row = dict(con.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone())
     finally:
         con.close()
-    return json.dumps({"ok": True, "dihapus": deleted}, ensure_ascii=False)
+    return json.dumps({"ok": True, "dipindah_ke_sampah": row, "catatan": "bisa dipulihkan 30 hari dari Sampah di web"},
+                      ensure_ascii=False)
 
 
 _PERIODE_PROP = {"type": "string", "enum": list(PERIODE)}
 
 RINGKASAN_SCHEMA = {
     "name": "finnfinn_ringkasan",
-    "description": ("Ringkasan pemasukan/pengeluaran pribadi Owner dari Finn Finn (rupiah), opsional difilter per "
+    "description": ("Ringkasan pemasukan/pengeluaran pribadi Owner dari Gufinn (rupiah), opsional difilter per "
                      "kategori. Untuk pertanyaan seperti 'berapa pengeluaran minggu ini' atau 'pengeluaran kategori "
                      "makanan bulan ini'. Hanya membaca."),
     "parameters": {"type": "object", "properties": {
@@ -197,7 +216,7 @@ RINGKASAN_SCHEMA = {
 
 DAFTAR_SCHEMA = {
     "name": "finnfinn_daftar_transaksi",
-    "description": ("Daftar/index transaksi Finn Finn, bisa difilter kategori/jenis/periode. Untuk 'tampilkan "
+    "description": ("Daftar/index transaksi Gufinn, bisa difilter kategori/jenis/periode. Untuk 'tampilkan "
                      "transaksi kategori X', 'cari transaksi Y minggu ini'. Hanya membaca."),
     "parameters": {"type": "object", "properties": {
         "kategori": {"type": "string", "description": "filter nama kategori (partial match, opsional)"},
@@ -207,7 +226,7 @@ DAFTAR_SCHEMA = {
 
 UBAH_SCHEMA = {
     "name": "finnfinn_ubah_kategori",
-    "description": ("Ubah kategori/subkategori satu transaksi Finn Finn yang salah catat. Perlu transaksi_id "
+    "description": ("Ubah kategori/subkategori satu transaksi Gufinn yang salah catat. Perlu transaksi_id "
                      "(dari finnfinn_daftar_transaksi atau finnfinn_ringkasan dengan detail=true)."),
     "parameters": {"type": "object", "properties": {
         "transaksi_id": {"type": "integer"},
@@ -216,18 +235,18 @@ UBAH_SCHEMA = {
 
 HAPUS_SCHEMA = {
     "name": "finnfinn_hapus_transaksi",
-    "description": "Hapus satu transaksi Finn Finn yang salah catat/duplikat. Perlu transaksi_id.",
+    "description": "Pindahkan satu transaksi ke Sampah (bisa dipulihkan 30 hari dari web). Perlu transaksi_id.",
     "parameters": {"type": "object", "properties": {"transaksi_id": {"type": "integer"}}, "required": ["transaksi_id"]}}
 
 KATEGORI_SCHEMA = {
     "name": "finnfinn_kategori",
-    "description": "Daftar kategori/subkategori Finn Finn yang valid. Panggil ini dulu kalau ragu sebelum "
-                    "finnfinn_catat_transaksi/finnfinn_ubah_kategori — jangan menebak nama kategori.",
+    "description": "Daftar kategori/subkategori Gufinn yang valid. Panggil ini dulu kalau ragu sebelum "
+                    "finnfinn_catat_transaksi/finnfinn_ubah_kategori, jangan menebak nama kategori.",
     "parameters": {"type": "object", "properties": {"jenis": {"type": "string", "enum": ["masuk", "keluar"]}}, "required": []}}
 
 CATAT_SCHEMA = {
     "name": "finnfinn_catat_transaksi",
-    "description": ("Catat transaksi baru di Finn Finn — dipakai terutama saat Owner mengirim foto struk langsung ke "
+    "description": ("Catat transaksi baru di Gufinn, dipakai terutama saat Owner mengirim foto struk langsung ke "
                      "Hermes: baca strukanya sendiri (jenis pemasukan/pengeluaran, nominal, tanggal kalau kelihatan), "
                      "cek kategori valid dengan finnfinn_kategori kalau ragu, lalu panggil tool ini. Juga bisa dipakai "
                      "untuk transaksi yang disebutkan lewat teks biasa."),
