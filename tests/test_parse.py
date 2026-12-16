@@ -3,7 +3,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from finnfinn.parse import guess_jenis, guess_jenis_struk, guess_kategori, parse_amount, parse_receipt, parse_text
+from finnfinn.parse import guess_jenis, guess_jenis_struk, guess_kategori, parse_amount, parse_receipt, parse_text, semua_angka
 
 TODAY = date(2026, 9, 6)
 FIX = Path(__file__).parent / "fixtures" / "receipts"
@@ -49,10 +49,19 @@ AMOUNTS = [
     ("Rp 50 kopi", 50, False, "range"),
     ("beli 3 100rb", 100000, False, None),
     ("bayar 2 150rb", 150000, False, None),
+    ("1 juta 200 ribu", 1200000, False, None), ("kos 2jt 500rb", 2500000, False, None),
+    ("1 juta 50 ribu", 1050000, False, None), ("laptop 5jt 2k", 5000000, False, None),
 ]
 
 
 class AmountTest(unittest.TestCase):
+    def test_juta_ribu_satu_nominal(self):
+        self.assertFalse(parse_amount("1 juta 200 ribu")["multiple"])
+        self.assertTrue(parse_amount("laptop 5jt 2k")["multiple"])
+        self.assertEqual(semua_angka("cicilan 1 juta 200 ribu"), [1200000])
+        r = parse_text("cicilan motor 1 juta 200 ribu", date(2026, 9, 6))
+        self.assertEqual((r["jumlah"], r["catatan"]), (1200000, "Cicilan motor"))
+
     def test_amounts(self):
         for text, jumlah, ambiguous, error in AMOUNTS:
             with self.subTest(text=text):

@@ -165,7 +165,8 @@ def _total_bulan(jenis, d, hari_ini):
 
 # ---------- peringatan nominal ----------
 
-GABUNGAN = re.compile(r"\b\d{4,}\s*(?:ribu|rb|juta|jt)\b", re.I)  # "3088 ribu": dua angka yang terdengar jadi satu
+# "3088 ribu" atau "3.088 ribu": dua angka yang terdengar jadi satu
+GABUNGAN = re.compile(r"\b\d{4,}\s*(?:ribu|rb|juta|jt)\b|\b\d{1,3}(?:[.,]\d{3})+\s*(?:ribu|rb)\b", re.I)
 
 
 def _angka(n):
@@ -197,7 +198,7 @@ def peringatan_nominal(d, hari_ini, teks_angka="", transkrip=None):
                                 hari_ini.isoformat()) if d["kategori"] else []
     median = statistics.median(riwayat) if len(riwayat) >= 3 else None
     biasa = (round(median / 1000) * 1000 or int(median)) if median else None
-    gabungan = suara and bool(GABUNGAN.search(transkrip or ""))
+    gabungan = suara and bool(GABUNGAN.search(stt.kata(transkrip or "")))  # ejaan "rebu" ikut terbaca
     janggal = False
     if median:
         # nominal jauh di bawah kebiasaan hanya dicurigai dari suara ("tiga ribu delapan puluh delapan")

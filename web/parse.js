@@ -54,14 +54,36 @@ function weak(rp, num, dec, suf, val) {
   return !(rp || suf || dec) && /^\d+$/.test(num) && (num.startsWith('0') || (num.length === 4 && val >= 2015 && val <= 2040));
 }
 
+// AMOUNT_RE matches → [match, value, span]; "1 juta 200 ribu" is one amount (1.200.000).
+function cocokAngka(text) {
+  const found = [...text.matchAll(AMOUNT_RE)];
+  const out = [];
+  for (let i = 0; i < found.length; i++) {
+    const m = found[i];
+    const [, , , num, dec, suf] = m;
+    let val = value(num, dec, suf), end = m.index + m[0].length;
+    const n = found[i + 1];
+    if (n && !dec && ['juta', 'jt'].includes((suf || '').toLowerCase())) {
+      const [, rp2, sign2, num2, dec2, suf2] = n;
+      if (!(rp2 || sign2 || dec2) && ['ribu', 'rb'].includes((suf2 || '').toLowerCase()) && /^\d{1,3}$/.test(num2)
+          && !text.slice(end, n.index).trim()) {
+        val += value(num2, undefined, suf2);
+        end = n.index + n[0].length;
+        i++;
+      }
+    }
+    out.push([m, val, [m.index, end]]);
+  }
+  return out;
+}
+
 export function parseAmount(text) {
   let strong = [];
   const bare = [], weakOnes = [];
-  for (const m of text.matchAll(AMOUNT_RE)) {
+  for (const [m, val, span] of cocokAngka(text)) {
     const [, rp, , num, dec, suf] = m;
-    const val = value(num, dec, suf);
     const isStrong = rp || suf || !/^\d+$/.test(num) || val >= 1000;
-    const item = [val, [m.index, m.index + m[0].length]];
+    const item = [val, span];
     (isStrong ? strong : bare).push(item);
     if (isStrong && weak(rp, num, dec, suf, val)) weakOnes.push(item);
   }

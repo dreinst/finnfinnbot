@@ -73,19 +73,37 @@ def _weak(m, val):
     return not (rp or suf or dec) and num.isdigit() and (num.startswith("0") or (len(num) == 4 and 2015 <= val <= 2040))
 
 
+def _cocok_angka(text):
+    """AMOUNT_RE matches → (match, value, span); "1 juta 200 ribu" is one amount (1.200.000)."""
+    found = list(AMOUNT_RE.finditer(text))
+    i = 0
+    while i < len(found):
+        m = found[i]
+        _rp, _sign, num, dec, suf = m.groups()
+        val, end = _value(num, dec, suf), m.end()
+        if i + 1 < len(found) and not dec and (suf or "").lower() in ("juta", "jt"):
+            n = found[i + 1]
+            rp2, sign2, num2, dec2, suf2 = n.groups()
+            if (not (rp2 or sign2 or dec2) and (suf2 or "").lower() in ("ribu", "rb") and num2.isdigit()
+                    and len(num2) <= 3 and not text[end:n.start()].strip()):
+                val, end = val + _value(num2, None, suf2), n.end()
+                i += 1
+        yield m, val, (m.start(), end)
+        i += 1
+
+
 def parse_amount(text):
     """First amount token → {jumlah, ambiguous, multiple, error, span}; None when no number at all.
 
     A bare number < 1000 (no rp/suffix/separator) only counts when nothing stronger exists → ambiguous.
     """
     strong, bare, weak = [], [], []
-    for m in AMOUNT_RE.finditer(text):
-        rp, _sign, num, dec, suf = m.groups()
-        val = _value(num, dec, suf)
+    for m, val, span in _cocok_angka(text):
+        rp, _sign, num, _dec, suf = m.groups()
         is_strong = rp or suf or not num.isdigit() or val >= 1000
-        (strong if is_strong else bare).append((val, m.span()))
+        (strong if is_strong else bare).append((val, span))
         if is_strong and _weak(m, val):
-            weak.append((val, m.span()))
+            weak.append((val, span))
     strong = [x for x in strong if x not in weak] or strong  # "iuran 2026 150rb", "pulsa 0812... 50rb"
     if strong:
         val, span = strong[0]
@@ -106,13 +124,12 @@ def semua_angka(text, pecahan=False):
     """
     s = " ".join(text.split())
     s = _blank(s, [m.span() for m in DATE_RE.finditer(s) if 1 <= int(m[1]) <= 31 and 1 <= int(m[2]) <= 12])
-    found = list(AMOUNT_RE.finditer(s))
+    found = list(_cocok_angka(s))
     items = []
-    for i, m in enumerate(found):
-        rp, _sign, num, dec, suf = m.groups()
-        val = _value(num, dec, suf)
+    for i, (m, val, span) in enumerate(found):
+        rp, _sign, num, _dec, suf = m.groups()
         kecil = not (rp or suf) and num.isdigit() and val < 1000
-        nempel = i + 1 < len(found) and not s[m.end():found[i + 1].start()].strip()
+        nempel = i + 1 < len(found) and not s[span[1]:found[i + 1][2][0]].strip()
         items.append((val, _weak(m, val), kecil, nempel))
     if not any(not lemah and not kecil for _v, lemah, kecil, _n in items):
         return [v for v, *_ in items]

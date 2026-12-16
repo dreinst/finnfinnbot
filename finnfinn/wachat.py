@@ -551,7 +551,7 @@ def perintah(t, pesan=None):
         return FRASA[t], "terakhir" if t == "hapus terakhir" else ""
     first, _, rest = t.partition(" ")
     name = DENGAN_ARG.get(first)
-    if name == "ubah" and parse.AMOUNT_RE.fullmatch(rest):
+    if name == "ubah" and (parse.parse_amount(rest) or {}).get("span") == (0, len(rest)):
         return name, rest
     if re.search(r"\d", t):
         return None, None
@@ -727,7 +727,8 @@ def on_voice(pesan):
 
 
 def _draf_suara(pesan, teks):
-    if not draf_dari_teks(pesan, stt.angka_dari_kata(teks), "suara", bukti=teks):
+    rapi = stt.angka(stt.angka_dari_kata(stt.kata(teks)))  # bukti tetap transkrip asli
+    if not draf_dari_teks(pesan, rapi, "suara", bukti=teks):
         balas(pesan, tw.suara_tanpa_nominal(tw.kutipan(teks)))
 
 

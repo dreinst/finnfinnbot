@@ -3,8 +3,9 @@ import itertools
 import os
 import unittest
 import unittest.mock
+from datetime import timedelta
 
-from finnfinn import config, db, stt
+from finnfinn import config, db, stt, wachat
 
 from .test_wachat import ChatBase
 from .wa_bantu import event
@@ -74,6 +75,69 @@ class AngkaTest(unittest.TestCase):
         }
         for spoken, want in cases.items():
             self.assertEqual(stt.angka_dari_kata(spoken), want)
+
+
+class KoreksiEjaanTest(unittest.TestCase):
+    def test_kata_dan_angka(self):
+        cases = {
+            "Benzen lima puluh ribu": "bensin 50000",
+            "Belanja 1 juta 200 ribu dari BCA": "Belanja 1200 ribu dari BCA",
+            "bayar kos satu juta lima ratus ribule via CA": "bayar kos 1500000 via bca",
+            "Rokok 30-88 ribu.": "Rokok 38 ribu.",
+            "makan malam 40-lima ribu": "makan malam 45 ribu",
+            "makan malam 40 lima ribu": "makan malam 40 5000",  # ambigu: dibiarkan, kartu memperingatkan dua angka
+            "nasi 30-2 ribu": "nasi 32 ribu",
+            "pulsa 20,5 ribu": "pulsa 20,5 ribu",
+            "tiket 30-50 ribu": "tiket 30-50 ribu",
+            "gaji 5 juta": "gaji 5 juta",
+            "beli 3 100rb": "beli 3 100rb",
+            "parkir dua pulut ribu pakai patai": "parkir 20000 pakai pakai",
+            "sewa 1 juta 500000": "sewa 1500000",
+        }
+        for ucapan, hasil in cases.items():
+            self.assertEqual(stt.angka(stt.angka_dari_kata(stt.kata(ucapan))), hasil, ucapan)
+
+    def test_parameter_transkripsi(self):
+        model = unittest.mock.MagicMock()
+        model.return_value.transcribe.return_value = ([], None)
+        palsu = unittest.mock.MagicMock(WhisperModel=model, decode_audio=lambda *a, **k: [0] * 16000)
+        conn = unittest.mock.MagicMock()
+        with unittest.mock.patch.dict("sys.modules", {"faster_whisper": palsu}):
+            stt._child(conn, b"x", "small", 2, stt.HOTWORDS + " kopitiam")
+        kw = model.return_value.transcribe.call_args.kwargs
+        self.assertEqual((kw["beam_size"], kw["vad_filter"], kw["condition_on_previous_text"], kw["hotwords"]),
+                         (1, True, False, stt.HOTWORDS + " kopitiam"))
+        self.assertNotIn("initial_prompt", kw)
+        self.assertEqual(conn.send.call_args.args[0]["detik"], 1.0)
+
+
+class KoreksiDrafTest(ChatBase):
+    def voice(self, teks):
+        with unittest.mock.patch.object(stt, "run", return_value={"teks": teks, "detik": 3}):
+            SuaraTest.voice(self)
+
+    def test_ejaan_dibetulkan_bukti_tetap_asli(self):
+        self.voice("Benzen lima puluh ribu pakai deena")
+        d = db.latest_draft()
+        self.assertEqual((d["catatan"], d["jumlah"], d["dompet"], d["subkategori"], d["bukti"]),
+                         ("Bensin", 50000, "DANA", "BBM", "Benzen lima puluh ribu pakai deena"))
+
+    def test_empat_digit_ribu_diperingatkan(self):
+        for teks in ("rokok 3088 ribu", "rokok 3088 rebu", "rokok 3.088 ribu"):
+            self.voice(teks)
+            self.assertIn("Cek lagi sebelum", self.last(), teks)
+        for i in range(4):  # ada riwayat: peringatan juga muncul lewat kebiasaan
+            db.add_tx({"jenis": "keluar", "jumlah": 3_000_000, "kategori": "Transportasi", "subkategori": "BBM",
+                       "tanggal": (wachat.hari_ini() - timedelta(i + 1)).isoformat()})
+        self.voice("bensin 3088 ribu")
+        self.assertIn("Biasanya sekitar", self.last())
+        self.voice("bensin 1 juta 200 ribu")  # angka yang digabung dari juta dan ribu bukan artefak
+        self.assertNotIn("⚠️", self.last())
+
+    def test_ubah_juta_ribu(self):
+        self.say("sewa 1jt")
+        self.say("ubah 1 juta 200 ribu")
+        self.assertEqual([d["jumlah"] for d in db.list_drafts()], [1200000])
 
 
 @unittest.skipUnless(os.environ.get("FINNFINN_REAL_STT") == "1", "set FINNFINN_REAL_STT=1 di dalam image Docker")

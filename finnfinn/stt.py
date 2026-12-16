@@ -11,16 +11,19 @@ import threading
 LOCK = threading.Lock()
 DEADLINE = 240  # detik; proses anak dimatikan sesudahnya
 MAX_SECONDS = 120  # pesan suara paling panjang 2 menit
-MODEL = os.environ.get("WA_STT_MODEL", "base")
+MODEL = os.environ.get("WA_STT_MODEL", "small")  # model lain harus ikut diunduh di Dockerfile
 THREADS = int(os.environ.get("WA_STT_THREADS", "2"))
+# Kosakata keuangan sebagai petunjuk. Jangan diganti initial_prompt: dari suara hening ia bisa mengarang nominal.
+HOTWORDS = "bensin pertalite parkir pulsa galon kopi nasi goreng gopay ovo dana shopeepay bca ribu juta"
 
 
 class Busy(Exception):
     """Pesan suara lain sedang diubah jadi teks."""
 
 
-def run(audio_bytes):
-    """Bytes audio (ogg/opus dari WhatsApp) → {"teks", "detik"}; melempar Busy, TimeoutError, ValueError
+def run(audio_bytes, tambahan=()):
+    """Bytes audio (ogg/opus dari WhatsApp) → {"teks", "detik"}; tambahan = kata milik pengguna untuk hotwords.
+    Melempar Busy, TimeoutError, ValueError
     (bukan audio atau lebih dari 2 menit), atau RuntimeError."""
     if not LOCK.acquire(blocking=False):
         raise Busy
@@ -28,7 +31,8 @@ def run(audio_bytes):
         ctx = multiprocessing.get_context("spawn")
         r, w = ctx.Pipe(duplex=False)
         with r, w:
-            p = ctx.Process(target=_child, args=(w, audio_bytes, MODEL, THREADS), daemon=True)
+            p = ctx.Process(target=_child, args=(w, audio_bytes, MODEL, THREADS, " ".join((HOTWORDS, *tambahan))),
+                            daemon=True)
             p.start()
             w.close()
             res = None
@@ -53,7 +57,7 @@ def run(audio_bytes):
         LOCK.release()
 
 
-def _child(conn, audio_bytes, model_name, threads):
+def _child(conn, audio_bytes, model_name, threads, hotwords=HOTWORDS):
     try:
         from io import BytesIO
         from faster_whisper import WhisperModel, decode_audio
@@ -65,12 +69,56 @@ def _child(conn, audio_bytes, model_name, threads):
         if seconds > MAX_SECONDS:
             raise ValueError("pesan suara lebih dari 2 menit")
         model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads, local_files_only=True)
-        segments, _info = model.transcribe(audio, language="id", beam_size=1, vad_filter=True, condition_on_previous_text=False)
+        segments, _info = model.transcribe(audio, language="id", beam_size=1, vad_filter=True,
+                                           condition_on_previous_text=False, hotwords=hotwords)
         conn.send({"teks": " ".join(s.text.strip() for s in segments).strip(), "detik": round(seconds, 1)})
     except Exception as e:
         conn.send(e if isinstance(e, ValueError) else RuntimeError((str(e) or type(e).__name__)[:200]))
     finally:
         conn.close()
+
+
+# ---------- koreksi sesudah transkripsi (hanya pesan suara) ----------
+
+# (pola, ganti). Hanya bentuk yang bukan kata lain dalam catatan belanja. Sumber: eksperimen dengan suara buatan.
+EJAAN = [(re.compile(p, re.I), g) for p, g in (
+    (r"\b(?:benzen|benzin|bensen|bengsin|bengzin|bensim|ben ?sin)\b", "bensin"),
+    (r"\b(?:pertalitet|pertalitnya|pertalit|pertalait|pertalight)\b", "pertalite"),
+    (r"\b(?:ribule|ribuh|rebu|ribo)\b", "ribu"),
+    (r"\b(?:fatai|patai|fakai)\b", "pakai"),
+    (r"\b(pakai|pake|via) (?:deena|deina|dna)\b", r"\1 dana"),
+    (r"\b(pakai|pake|via) (?:oval|oful|opo)\b", r"\1 ovo"),
+    (r"\b(pakai|pake|via) (?:gopai|go ?fay|go ?fai|gofei)\b", r"\1 gopay"),
+    (r"\bsh?ope[ -]?(?:epai|e ?pay|pai|pe)\b", "shopeepay"),
+    (r"\b(dari|lewat|via|pakai|pake) (?:bta|bja|bcha|bch a|b\.c\.a\.?)(?!\w)", r"\1 bca"),
+    (r"\blist(?:ip|ik|ek)\b", "listrik"),
+    (r"\bpaka[i]?[ -]?i(?:dana|dena)\b", "pakai dana"),
+    (r"\b(pakai|pake|via) (?:dena|denah|idena|idana)\b", r"\1 dana"),
+    (r"\b(pakai|pake|via) (?:oto|ozo|otur)\b", r"\1 ovo"),
+    (r"\b(?:sope ?pay|sopee ?pay|shope ?pay|shopepeay)\b", "shopeepay"),
+    (r"\b(dari|lewat|via|ke) (?:pca|ca|dta)\b", r"\1 bca"),
+    (r"\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan) pulut\b", r"\1 puluh"),
+)]
+
+
+def kata(t):
+    """Sebelum angka_dari_kata: ejaan salah dan angka campuran digit dengan kata."""
+    for p, g in EJAAN:
+        t = p.sub(g, t)
+    # "40-lima ribu" = 45 ribu. Bentuk berspasi ("30 delapan ribu") sengaja dibiarkan: kartu draf sudah memperingatkan
+    # "Ada 2 angka", dan pengguna yang memutuskan.
+    t = re.sub(r"\b([2-9])0-(satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan) (ribu|juta)\b",
+               lambda m: f"{int(m[1]) * 10 + SATUAN[m[2].lower()]} {m[3]}", t, flags=re.I)
+    # "30-8 ribu" dan "30-88 ribu" (artefak "delapan") = 38 ribu; hanya bentuk bertanda hubung
+    return re.sub(r"(?<![\d.,])([2-9])0-([1-9])\2? (ribu|juta)\b", r"\1\2 \3", t, flags=re.I)
+
+
+def angka(t):
+    """Sesudah angka_dari_kata: "1 juta 200 ribu" dan "1 juta 500000" jadi satu nominal."""
+    t = re.sub(r"(?<![\d.,])(\d{1,3}) juta (\d{1,3}) ribu\b", lambda m: f"{int(m[1]) * 1000 + int(m[2])} ribu", t,
+               flags=re.I)
+    return re.sub(r"(?<![\d.,])(\d{1,3}) juta (\d{4,6})(?![\d.,])(?! ?(?:ribu|rb))",
+                  lambda m: str(int(m[1]) * 1_000_000 + int(m[2])), t, flags=re.I)
 
 
 # ---------- angka yang diucapkan ----------

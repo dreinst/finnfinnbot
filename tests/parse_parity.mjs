@@ -34,6 +34,8 @@ const AMOUNTS = [
   ['makan 1.500', 1500, false, null], ['Rp 50 kopi', 50, false, 'range'], ['beli 3 100rb', 100000, false, null],
   ['bayar 2 150rb', 150000, false, null],
   ['iuran 2026 150rb', 150000, false, null], ['pulsa 081234567890 50rb', 50000, false, null],
+  ['1 juta 200 ribu', 1200000, false, null], ['kos 2jt 500rb', 2500000, false, null],
+  ['1 juta 50 ribu', 1050000, false, null], ['laptop 5jt 2k', 5000000, false, null],
   ['iuran 2026 150000', 150000, false, null], ['bayar 2026', 2026, false, null], ['parkir 2000 kopi 15rb', 2000, false, null],
 ];
 for (const [text, jumlah, ambiguous, error] of AMOUNTS) {
@@ -45,6 +47,9 @@ for (const text of ['halo', 'kopi', '']) check(`no amount ${JSON.stringify(text)
   const r = parseAmount('20000 kopi 15000 roti');
   check('multiple', [r.jumlah, r.multiple], [20000, true]);
   check('multiple count-price', parseAmount('beli 2 kopi 30rb').multiple, false);
+  check('juta ribu is one amount', parseAmount('1 juta 200 ribu').multiple, false);
+  check('juta then k stays two', parseAmount('laptop 5jt 2k').multiple, true);
+  check('juta ribu catatan', parseText('cicilan motor 1 juta 200 ribu', TODAY).catatan, 'Cicilan motor');
 }
 
 // text → expected subset of parseText()  (tests/test_parse.py TextTest)

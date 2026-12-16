@@ -4,9 +4,9 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 OMP_NUM_THREADS=1 PORT=8080 DB_PATH=/d
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0t64 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt constraints.txt .
-# Model OCR dan model suara (faster-whisper base, int8) dimuat sekali saat build, supaya server tidak mengunduh apa pun.
+# Model OCR dan model suara (faster-whisper small, int8) dimuat sekali saat build, supaya server tidak mengunduh apa pun.
 RUN pip install -r requirements.txt -c constraints.txt && python -c "from rapidocr import RapidOCR; RapidOCR()" \
- && python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')" \
+ && python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')" \
  && chmod -R a+rX /opt/hf
 ENV HF_HUB_OFFLINE=1
 COPY finnfinn/ finnfinn/
