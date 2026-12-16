@@ -44,7 +44,7 @@ class DrafTest(ChatBase):
         for teks in ("haus", "harus"):
             self.say(teks)
             self.assertEqual([t["jumlah"] for t in self.txs()], [20000])
-        self.say("hapus")
+        self.say("hapus terakhir")
         self.say("kembali")
         self.assertEqual(self.txs(), [])
         self.say("urungkan")

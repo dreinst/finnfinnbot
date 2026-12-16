@@ -403,8 +403,14 @@ def _wa_tx(deleted):
     return dict(row) if row else None
 
 
-def cmd_hapus(pesan, _arg):
+def cmd_hapus(pesan, arg):
     tx = _wa_tx(False)
+    if arg != "terakhir":  # "hapus" saja: jangan sampai catatan tersimpan terhapus padahal yang dimaksud draf
+        if pesan.get("kutip") and db.draft_by_message(pesan["kutip"]):
+            return cmd_batal(pesan, "")
+        draf = db.latest_draft()
+        if draf and (not tx or draf["created_at"] > tx["created_at"]):
+            return balas(pesan, tw.hapus_pilih(draf, tx))
     if not tx:
         return balas(pesan, tw.TIDAK_ADA_HAPUS)
     db.delete_tx(tx["id"])
@@ -463,7 +469,7 @@ def cmd_bantuan(pesan, _arg):
 def perintah(t, pesan=None):
     """Kenali perintah setelah memastikan argumen tidak memuat bagian dari catatan transaksi."""
     if t in FRASA:
-        return FRASA[t], ""
+        return FRASA[t], "terakhir" if t == "hapus terakhir" else ""
     first, _, rest = t.partition(" ")
     name = DENGAN_ARG.get(first)
     if name == "ubah" and parse.AMOUNT_RE.fullmatch(rest):

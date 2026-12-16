@@ -351,6 +351,13 @@ def dikembalikan(tx, hari_ini):
     return "\n".join(["↩️ *Dikembalikan*", _item_tx(tx, hari_ini), _total_sesudah(tx, hari_ini)])
 
 
+def hapus_pilih(draf, tx):
+    lines = ["Mau hapus yang mana?", f"• Draf {_item(draf)}, balas *batal*"]
+    if tx:
+        lines.append(f"• Catatan tersimpan {_item(tx)}, balas *hapus terakhir*")
+    return "\n".join(lines)
+
+
 TIDAK_ADA_HAPUS = "Belum ada catatan dari WhatsApp yang bisa dipindah ke Sampah."
 SAMPAH_KOSONG = "Sampah kosong untuk catatan dari WhatsApp."
 

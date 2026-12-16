@@ -168,3 +168,26 @@ class DaftarKategoriTest(ChatBase):
                   (("Belanja", "Online"), ("Tagihan", "Online"))]
         self.assertEqual(teks_wa.daftar_kategori(leaves, "x").split("\n")[1:3],
                          ["🛍 1 Online (Belanja)", "🧾 2 Online (Tagihan)"])
+
+
+class HapusTest(ChatBase):
+    def test_draf_lebih_baru_tidak_menghapus_catatan(self):
+        self.say("parkir 5rb")
+        self.say("ok")
+        self.say("roti 12rb")
+        self.say("hapus")
+        self.assertEqual([t["jumlah"] for t in self.txs()], [5000])
+        self.assertEqual(self.last(), "Mau hapus yang mana?\n• Draf Rp 12.000 · Roti, balas *batal*\n"
+                                      "• Catatan tersimpan Rp 5.000 · Parkir, balas *hapus terakhir*")
+        self.say("hapus terakhir")
+        self.assertEqual(self.txs(), [])
+        self.assertEqual(len(db.list_drafts()), 1)
+
+    def test_hapus_membalas_kartu_membuang_draf_itu(self):
+        self.say("parkir 5rb")
+        self.say("ok")
+        self.say("roti 12rb")
+        self.say("hapus", quote=db.latest_draft()["balasan_id"])
+        self.assertEqual(db.list_drafts(), [])
+        self.assertEqual([t["jumlah"] for t in self.txs()], [5000])
+        self.assertIn("Draf dibuang", self.last())
