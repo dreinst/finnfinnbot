@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-from . import config, db
+from . import config, db, orang
 
 log = logging.getLogger("finnfinn.wa")
 BODY_MAX = 1024 * 1024  # isi webhook paling besar 1 MB
@@ -66,7 +66,8 @@ def active():
 
 
 def pengaturan(nama):
-    return db.meta_get("wa_" + nama) == "1"
+    """Sakelar WhatsApp milik pengguna aktif (laporan_harian, pengingat_tagihan)."""
+    return db.setelan(nama) == "1"
 
 
 def verify(raw, signature):
@@ -135,12 +136,19 @@ def wait_idle():
     _jobs.join()
 
 
-def _worker_error(label, e, diterima_at=None):
-    """diterima_at = detik unix pesan masuk; peringatannya menyebut jam itu, bukan id WAHA."""
+def _worker_error(label, e, diterima_at=None, user_id=db.PEMILIK):
+    """diterima_at = detik unix pesan masuk; peringatannya menyebut jam itu, bukan id WAHA. Pesan anggota yang gagal
+    diberitahukan ke anggota itu sendiri, bukan ke pemilik."""
     log.error("%s gagal: %s", label, type(e).__name__)
     if not isinstance(e, WahaError):
         from . import report, teks_wa
         nama = type(e).__name__
+        if diterima_at and user_id is not None and user_id != db.PEMILIK:
+            try:
+                send_user(user_id, teks_wa.pesan_gagal(datetime.fromtimestamp(diterima_at, config.WIB), nama))
+            except WahaError:
+                pass
+            return
         if diterima_at:
             teks = teks_wa.pesan_gagal(datetime.fromtimestamp(diterima_at, config.WIB), nama)
         elif label == "tautan masuk web":
@@ -188,7 +196,7 @@ def _drain_inbox():
         except Exception as e:
             # Pesan yang gagal ditafsirkan tidak boleh menghalangi pesan sesudahnya.
             con.execute("DELETE FROM wa_inbox WHERE id=?", (row["id"],))
-            _worker_error("pesan WhatsApp " + row["pesan_id"], e, row["diterima_at"])
+            _worker_error("pesan WhatsApp " + row["pesan_id"], e, row["diterima_at"], _pengirim(row["event"]))
 
 
 # ---------- membaca payload GOWS ----------
@@ -342,31 +350,44 @@ def _pesan_event(ev, diterima_at):
     info = (p.get("_data") or {}).get("Info") if isinstance(p.get("_data"), dict) else None
     alt = str(info.get("SenderAlt") or "") if isinstance(info, dict) else ""
     nomor = sender_number(jid, alt)
-    if nomor not in config.WA_OWNERS:
-        log.info("pesan %s bukan dari pemilik, diabaikan", mid)
+    user_id = orang.uid_nomor(nomor)
+    if user_id is None:  # nomor tak dikenal atau anggota nonaktif: diam
+        log.info("pesan %s bukan dari pengguna terdaftar, diabaikan", mid)
         return
-    return {"id": mid, "reply_id": str(p.get("id") or ""), "nomor": nomor,
+    return {"id": mid, "reply_id": str(p.get("id") or ""), "nomor": nomor, "uid": user_id,
             "waktu": datetime.fromtimestamp(min(ts, diterima_at), config.WIB), **content(p)}
 
 
+def _pengirim(event_json):
+    """Id pengguna pengirim event mentah dari kotak masuk, untuk memberi tahu orang yang tepat saat gagal."""
+    try:
+        p = json.loads(event_json).get("payload") or {}
+        info = (p.get("_data") or {}).get("Info") or {}
+        return orang.uid_nomor(sender_number(str(p.get("from") or ""), str(info.get("SenderAlt") or "")))
+    except Exception:
+        return None
+
+
 def handle_event(ev, inbox_id, diterima_at):
-    """Siapkan media di luar transaksi, lalu simpan hasil, klaim, dan hapus isi kotak masuk sekaligus."""
+    """Siapkan media di luar transaksi, lalu simpan hasil, klaim, dan hapus isi kotak masuk sekaligus. Semua kerja
+    untuk satu pesan berjalan sebagai pengirimnya."""
     pesan = _pesan_event(ev, diterima_at)
-    balasan = []
-    apply = None
-    if pesan:
-        log.info("pesan %s (%s) diproses", pesan["id"], pesan["jenis"])
-        pesan["balasan"] = balasan
-        apply = handler(pesan)
-    with db.write_transaction() as con:
-        if not con.execute("DELETE FROM wa_inbox WHERE id=?", (inbox_id,)).rowcount:
-            return
-        if not pesan or not active() or not db.claim("wa", pesan["id"]):
-            return
-        if apply:
-            apply()
-    for kirim in balasan:
-        kirim()
+    with db.sebagai(pesan["uid"] if pesan else None):
+        balasan = []
+        apply = None
+        if pesan:
+            log.info("pesan %s (%s) diproses", pesan["id"], pesan["jenis"])
+            pesan["balasan"] = balasan
+            apply = handler(pesan)
+        with db.write_transaction() as con:
+            if not con.execute("DELETE FROM wa_inbox WHERE id=?", (inbox_id,)).rowcount:
+                return
+            if not pesan or not active() or not db.claim("wa", pesan["id"]):
+                return
+            if apply:
+                apply()
+        for kirim in balasan:
+            kirim()
 
 
 def html_ke_wa(text):
@@ -437,9 +458,9 @@ def _sent_id(res):
 
 
 def send_text(nomor, text, reply_to=None, *, wajib=False):
-    """Kirim teks ke pemilik; → id pendek pesan terkirim ('' kalau WAHA tidak menyebutnya). Hanya ke WA_OWNERS."""
-    if nomor not in config.WA_OWNERS:
-        raise ValueError("kirim WhatsApp hanya ke nomor pemilik")
+    """Kirim teks; → id pendek pesan terkirim ('' kalau WAHA tidak menyebutnya). Hanya ke pemilik dan anggota aktif."""
+    if not orang.boleh_dikirimi(nomor):
+        raise ValueError("kirim WhatsApp hanya ke nomor pemilik atau anggota aktif")
     siap = active()
     if siap:
         _throttle()
@@ -465,7 +486,7 @@ def send_owners(text):
     """Kirim ke tiap pemilik. Ulangan hanya aman kalau semua kiriman pasti gagal."""
     global _send_error_at
     errs = []
-    db.meta_set("wa_pilih", "")  # laporan atau pengingat: daftar kategori tidak lagi jadi pesan terakhir
+    db.setelan_set("wa_pilih", "", db.PEMILIK)  # laporan atau pengingat: daftar kategori tidak lagi jadi pesan terakhir
     owners = dict.fromkeys(config.WA_OWNERS)
     for nomor in owners:
         try:
@@ -481,6 +502,17 @@ def send_owners(text):
                 _send_error_at = now
     if errs and len(errs) == len(owners):
         raise next((e for e in errs if not isinstance(e, WahaBelumTerkirim)), errs[0])
+
+
+def send_user(user_id, text):
+    """Kirim ke satu orang (pemilik: semua nomornya). Galat sama seperti send_owners."""
+    if user_id == db.PEMILIK:
+        return send_owners(text)
+    nomor = orang.nomor_pengguna(user_id)
+    if not nomor:
+        raise WaNonaktif("orang ini tidak aktif")
+    db.setelan_set("wa_pilih", "", user_id)
+    send_text(nomor[0], text, wajib=True)
 
 
 def download_media(url, max_bytes=None):

@@ -64,7 +64,7 @@ def alert(text, *, teks_wa=None):
                 return
             _alert_at = now
         if lewat_wa:
-            db.meta_set("wa_pilih", "")  # daftar kategori tidak lagi jadi pesan terakhir
+            db.setelan_set("wa_pilih", "", db.PEMILIK)  # daftar kategori tidak lagi jadi pesan terakhir
             wa.send_text(config.WA_OWNERS[0], wa.html_ke_wa(teks_wa or text), wajib=True)
         else:
             tg.tg_send(config.FIRST_OWNER, text)
@@ -85,9 +85,10 @@ def terminal(e):
 
 
 def send_owners(text, *, lewat_wa):
-    """Kirim laporan lewat kanal yang dipilih saat pekerjaan dijadwalkan. lewat_wa: text sudah berformat WhatsApp."""
+    """Kirim laporan ke pengguna aktif lewat kanal yang dipilih saat pekerjaan dijadwalkan. lewat_wa: text sudah
+    berformat WhatsApp. Telegram hanya untuk pemilik."""
     if lewat_wa:
-        return wa.send_owners(text)
+        return wa.send_user(db.uid(), text)
     errs = []
     for uid in sorted(config.OWNER_IDS):
         try:
@@ -149,7 +150,7 @@ def _rentang(a, b):
 
 
 def budget_bulanan():
-    v = db.meta_get("budget_bulanan")
+    v = db.setelan("anggaran_bulanan")
     return int(v) if v else 0
 
 
@@ -279,7 +280,7 @@ def _laporan(jenis, lewat_wa, *args):
 
 def _bulanan(year, month, lewat_wa):
     send_owners(_laporan("bulanan", lewat_wa, year, month), lewat_wa=lewat_wa)
-    if not lewat_wa and config.BACKUP_TO_TELEGRAM:
+    if not lewat_wa and config.BACKUP_TO_TELEGRAM and db.uid() == db.PEMILIK:
         path = backup()
         for uid in sorted(config.OWNER_IDS):
             tg.tg_send_document(uid, path, f"🗄️ Backup Finn Finn — {BULAN_FULL[month - 1]} {year} (simpan di Saved Messages)")
@@ -301,39 +302,65 @@ def _windowed(d, tz, lewat_wa):
 
 
 def due(now):
-    """→ [(kind, period_key, fn)] due at the WIB datetime `now`, including catch-up windows."""
+    """→ [(kind, period_key, fn)] due at the WIB datetime `now`, including catch-up windows. Laporan dibuat per orang;
+    kunci klaim pemilik sama dengan sebelum ada banyak orang, anggota diberi awalan u<id>:."""
+    from . import orang  # orang memakai config dan db saja; diimpor di sini supaya urutan impor modul tetap
+
     today, hhmm, jobs = now.date(), now.strftime("%H:%M"), []
     lewat_wa = wa.active()
-    mulai = _awal_laporan_wa(now) if lewat_wa else None
-    laporan = lewat_wa or (config.TELEGRAM_ENABLED and bool(config.OWNER_IDS))
-    if hhmm >= HARIAN_AT:
-        if laporan and (not lewat_wa or wa.pengaturan("laporan_harian")) and (
-                mulai is None or mulai <= datetime.combine(today, dtime.fromisoformat(HARIAN_AT), now.tzinfo)):
-            jobs.append(("harian", today.isoformat(), lambda: _harian(today, lewat_wa)))
-        if config.TELEGRAM_ENABLED:
-            jobs += [("pengingat", f"{today}:{g}", lambda g=g: _remind(g)) for g in db.guests_to_remind()]
+    with db.sebagai(db.PEMILIK):
+        pemilik = _due_orang(now, lewat_wa, lewat_wa or (config.TELEGRAM_ENABLED and bool(config.OWNER_IDS)))
+    jobs += [j for j in pemilik if j[0] == "harian"]
+    if hhmm >= HARIAN_AT and config.TELEGRAM_ENABLED:
+        jobs += [("pengingat", f"{today}:{g}", lambda g=g: _remind(g)) for g in db.guests_to_remind()]
     if hhmm >= "23:30":
         jobs.append(("backup", today.isoformat(), lambda: backup(today)))
+    jobs += [j for j in pemilik if j[0] != "harian"]
+    if lewat_wa:
+        for u in orang.aktif_dengan_wa():
+            if u != db.PEMILIK:
+                with db.sebagai(u):
+                    jobs += _due_orang(now, True, True)
+    return jobs
+
+
+def _sebagai(u, fn):
+    with db.sebagai(u):
+        return fn()
+
+
+def _due_orang(now, lewat_wa, laporan):
+    """Laporan pengguna aktif yang jatuh tempo; fn dibungkus supaya berjalan sebagai orang itu."""
+    u = db.uid()
+    today, hhmm, jobs = now.date(), now.strftime("%H:%M"), []
+    mulai = _awal_laporan_wa(now) if lewat_wa else None
+    if hhmm >= HARIAN_AT and laporan and (not lewat_wa or wa.pengaturan("laporan_harian")) and (
+            mulai is None or mulai <= datetime.combine(today, dtime.fromisoformat(HARIAN_AT), now.tzinfo)):
+        jobs.append(("harian", today.isoformat(), lambda: _harian(today, lewat_wa)))
     if laporan:
         for n in range(4):
             jobs += [(k, key, fn) for k, key, fn, at in _windowed(today - timedelta(n), now.tzinfo, lewat_wa)
                      if at <= now < at + WINDOW and (mulai is None or mulai <= at)]
-    return jobs
+    awal = "" if u == db.PEMILIK else f"u{u}:"
+    return [(k, awal + key, lambda fn=fn: _sebagai(u, fn)) for k, key, fn in jobs]
 
 
 def _awal_laporan_wa(now):
-    """Pada aktivasi pertama tanpa riwayat laporan, mulai dari jadwal menit ini."""
-    key = "wa_laporan_mulai"
-    mulai = db.meta_get(key)
+    """Pada aktivasi pertama tanpa riwayat laporan, mulai dari jadwal menit ini. Anggota: sejak pertama terlihat."""
+    mulai = db.setelan("laporan_mulai")
     if mulai:
         return datetime.fromisoformat(mulai)
+    menit = now.replace(second=0, microsecond=0).isoformat()
+    if db.uid() != db.PEMILIK:
+        db.setelan_set("laporan_mulai", menit)
+        return datetime.fromisoformat(menit)
     con = db.connect()
     con.execute(
         "INSERT OR IGNORE INTO meta (k, v) SELECT ?, ? WHERE NOT EXISTS "
         "(SELECT 1 FROM sent_reports WHERE kind IN ('harian','mingguan','bulanan','tahunan'))",
-        (key, now.replace(second=0, microsecond=0).isoformat()),
+        (db.META_PEMILIK["laporan_mulai"], menit),
     )
-    mulai = db.meta_get(key)
+    mulai = db.setelan("laporan_mulai")
     return datetime.fromisoformat(mulai) if mulai else None
 
 

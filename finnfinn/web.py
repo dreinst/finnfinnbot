@@ -16,7 +16,7 @@ from datetime import date
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import bot, config, db, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
+from . import bot, config, db, notif, orang, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
 
 log = logging.getLogger("finnfinn.web")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -278,20 +278,18 @@ class Handler(BaseHTTPRequestHandler):
             hashlib.sha256(key.encode()).hexdigest(), config.GUFINN_ACCESS_HASH
         ):
             return self._json(401, {"error": "Kunci akses salah."})
-        token = secrets.token_urlsafe(32)
-        db.save_web_session(self._session_hash(token), int(time.time()) + WEB_SESSION_SECONDS)
-        self._json(200, {"ok": True}, cookie=f"{WEB_COOKIE}={token}; Max-Age={WEB_SESSION_SECONDS}; {flags}")
+        self._json(200, {"ok": True}, cookie=self._start_session(db.PEMILIK))  # kunci akses lama hanya untuk pemilik
 
     def _client_ip(self):
         return (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[-1].strip()
 
-    def _start_session(self):
+    def _start_session(self, user_id):
         token = secrets.token_urlsafe(32)
-        db.save_web_session(self._session_hash(token), int(time.time()) + WEB_SESSION_SECONDS)
+        db.save_web_session(self._session_hash(token), int(time.time()) + WEB_SESSION_SECONDS, user_id)
         return f"{WEB_COOKIE}={token}; Max-Age={WEB_SESSION_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict"
 
     def _wa_login(self, path):
-        """Masuk lewat WhatsApp. wa-link selalu menjawab sama apa pun nomornya; hanya nomor pemilik yang dikirimi.
+        """Masuk lewat WhatsApp. wa-link selalu menjawab sama apa pun nomornya; hanya nomor orang aktif yang dikirimi.
         wa-login memakai token sekali (dari tombol di halaman tautan, bukan dari GET tautannya)."""
         if self.command != "POST":
             return self._json(404, {"error": "tidak ditemukan"})
@@ -314,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "Tulis nomor WhatsApp yang benar, misalnya 0812 3456 7890."})
             if not _window(("wa-link-no", nomor), 3, 900):
                 return self._json(429, {"error": "Terlalu banyak permintaan. Coba lagi dalam 15 menit."})
-            if nomor in config.WA_OWNERS:  # thread terpisah menjaga waktu jawaban tetap seragam
+            if orang.uid_nomor(nomor) is not None:  # thread terpisah menjaga waktu jawaban tetap seragam
                 wa.enqueue_job(lambda: wachat.kirim_tautan_masuk(nomor), "tautan masuk web")
             log.info("permintaan tautan masuk lewat WhatsApp")
             return self._json(200, {"ok": True, "pesan": WA_LINK_REPLY})
@@ -324,25 +322,32 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return
         token = body.get("t") if isinstance(body, dict) else None
-        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token) or \
-                not db.use_wa_login(hashlib.sha256(token.encode()).hexdigest()):
+        user_id = db.use_wa_login(hashlib.sha256(token.encode()).hexdigest()) \
+            if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token) else None
+        if user_id is None:
             return self._json(401, {"error": "Tautan masuk sudah dipakai atau kedaluwarsa. Minta tautan baru."})
         log.info("masuk web lewat tautan WhatsApp")
-        return self._json(200, {"ok": True}, cookie=self._start_session())
+        return self._json(200, {"ok": True}, cookie=self._start_session(user_id))
 
     def _user(self):
-        """Authenticated Telegram user dict, or None after the 401/429 response was sent."""
+        """Pengguna yang sudah masuk → dict dengan uid (id pengguna data, None untuk tamu Telegram), atau None sesudah
+        jawaban 401/429 dikirim. Pengguna data langsung ditetapkan sebagai pengguna aktif db untuk permintaan ini."""
         auth = self.headers.get("Authorization", "")
         if auth.startswith("tma ") and auth[4:].strip():
             # Tanpa cek ini, BOT_TOKEN kosong membuat tanda tangan initData bisa dipalsukan.
             u = validate_init_data(auth[4:].strip(), config.BOT_TOKEN) if config.TELEGRAM_ENABLED and config.BOT_TOKEN else None
-        elif not auth and (token_hash := self._web_cookie_hash()) and db.web_session_valid(token_hash):
+            if u is not None:
+                u["uid"] = db.PEMILIK if u["id"] in config.OWNER_IDS else None
+        elif not auth and (token_hash := self._web_cookie_hash()) and (user_id := db.web_session_user(token_hash)):
             if self.command not in ("GET", "HEAD") and not self._same_origin():
                 self._json(403, {"error": "Permintaan harus berasal dari Gufinn."})
                 return None
-            u = {"id": config.FIRST_OWNER or 0, "first_name": config.GUFINN_OWNER_NAME, "web_owner": True}
+            pemilik = user_id == db.PEMILIK
+            u = {"id": (config.FIRST_OWNER or 0) if pemilik else -user_id, "first_name": orang.nama(user_id),
+                 "uid": user_id, "web": True, "peran": "pemilik" if pemilik else "anggota"}
         elif config.DEV_NO_AUTH and dev_bypass_allowed(self.client_address[0], self.headers.get("Host", "")):
             u = {"id": config.FIRST_OWNER or 0, "first_name": "Dev"}
+            u["uid"] = db.PEMILIK if u["id"] in config.OWNER_IDS else None
         else:
             u = None
         if u is None:
@@ -352,9 +357,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(429, {"error": "terlalu banyak permintaan"})
             return None
-        if not _allow(("uid", u["id"]), 120):
+        if not _allow(("uid", u["uid"] or u["id"]), 120):
             self._json(429, {"error": "terlalu banyak permintaan"})
             return None
+        db.pakai(u["uid"])
         return u
 
     def _body(self):
@@ -408,9 +414,10 @@ class Handler(BaseHTTPRequestHandler):
         u = self._user()
         if u is None:
             return
-        owner = u.get("web_owner", False) or u["id"] in config.OWNER_IDS
+        owner = u["uid"] is not None  # punya data sendiri: pemilik atau anggota
         if path == "/api/me" and method == "GET":
-            return self._json(200, {"mode": "owner" if owner else "guest", "nama": u.get("first_name", ""), "tg_id": u["id"]})
+            me = {"mode": "owner" if owner else "guest", "nama": u.get("first_name", ""), "tg_id": u["id"]}
+            return self._json(200, {**me, "peran": u["peran"]} if u.get("web") else me)
         if path == "/api/remind" and method == "POST":
             body = self._body()
             if body is None:
@@ -422,17 +429,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True})
             return self._json(200, {"ok": True} if db.guest_set_remind(u["id"], True) else {"ok": False, "reason": "start"})
         if path == "/api/avatar" and method == "GET":
-            return self._json(404, {"error": "tidak ada foto"}) if u.get("web_owner") else self._avatar(u["id"])
+            return self._json(404, {"error": "tidak ada foto"}) if u.get("web") else self._avatar(u["id"])
         if not owner:
             return self._json(403, {"error": "khusus owner"})
-        if path in ("/api/drafts", "/api/wa") or path.startswith(("/api/drafts/", "/api/wa/")):
-            if not u.get("web_owner"):
+        if path in ("/api/drafts", "/api/wa", "/api/orang", "/api/notifikasi") or \
+                path.startswith(("/api/drafts/", "/api/wa/", "/api/orang/")):
+            if not u.get("web"):
                 return self._json(403, {"error": "Masuk lewat Gufinn untuk melanjutkan."})
             if path == "/api/drafts" or path.startswith("/api/drafts/"):
                 return self._draft_api(method, path)
-            return self._wa_panel_api(method, path)
+            if path == "/api/notifikasi":
+                return self._notif_api(method)
+            if path == "/api/orang" or path.startswith("/api/orang/"):
+                return self._orang_api(u, method, path)
+            return self._wa_panel_api(u, method, path)
         if path.startswith("/api/push/"):
-            if not u.get("web_owner") and not config.DEV_NO_AUTH:
+            if not u.get("web") and not config.DEV_NO_AUTH:
                 return self._json(403, {"error": "Masuk lewat Gufinn untuk mengatur notifikasi."})
             return self._push_api(method, path)
 
@@ -475,8 +487,8 @@ class Handler(BaseHTTPRequestHandler):
             body["sumber"] = "struk" if body.get("sumber") == "struk" else "app"
             body["asal"] = ""
             saved = db.add_tx(body)
-            if u.get("web_owner"):
-                self._tx_push(saved)
+            if u.get("web"):
+                self._tx_notif(saved)
             return self._json(201, saved)
         if path.startswith("/api/tx/") and method in ("PUT", "DELETE"):
             try:
@@ -548,12 +560,53 @@ class Handler(BaseHTTPRequestHandler):
         saved = db.commit_draft(draft_id, tx)
         if not saved:
             return self._json(404, missing)
-        self._tx_push(saved)
+        self._tx_notif(saved)
         return self._json(201, saved)
 
-    def _wa_panel_api(self, method, path):
+    def _notif_api(self, method):
+        if method == "GET":
+            return self._json(200, notif.pengaturan())
+        if method != "POST":
+            return self._json(404, {"error": "tidak ditemukan"})
+        body = self._body()
+        if body is None:
+            return
+        jenis, saluran = (body.get("jenis"), body.get("saluran")) if isinstance(body, dict) else (None, None)
+        if not notif.ada(jenis, saluran) or type(body.get("nyala")) is not bool:
+            return self._json(400, {"error": "Pilih jenis dan saluran notifikasi yang benar."})
+        notif.set_nyala(jenis, saluran, body["nyala"])
+        return self._json(200, notif.pengaturan())
+
+    def _orang_api(self, u, method, path):
+        if u["uid"] != db.PEMILIK:
+            return self._json(403, {"error": "Khusus pemilik."})
+        if method == "GET" and path == "/api/orang":
+            return self._json(200, orang.daftar())
+        if method != "POST":
+            return self._json(404, {"error": "tidak ditemukan"})
+        body = self._body()
+        if body is None:
+            return
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "JSON tidak valid"})
+        try:
+            if path == "/api/orang":
+                if not isinstance(body.get("nomor"), str) or not isinstance(body.get("nama"), str) or len(body["nomor"]) > 40:
+                    return self._json(400, {"error": "Isi nomor dan nama."})
+                baru = orang.undang(body["nomor"], body["nama"])
+                wa.enqueue_job(lambda: wachat.kirim_sambutan(baru["id"]), "sambutan anggota")
+                return self._json(201, next(o for o in orang.daftar() if o["id"] == baru["id"]))
+            match = re.fullmatch(r"/api/orang/([0-9]{1,9})", path)
+            if not match or type(body.get("aktif")) is not bool:
+                return self._json(400 if match else 404, {"error": "Pilih aktif atau nonaktif."})
+            orang.set_aktif(int(match[1]), body["aktif"])
+            return self._json(200, next(o for o in orang.daftar() if o["id"] == int(match[1])))
+        except orang.Ditolak as e:
+            return self._json(409, {"error": str(e).replace("*", "")})
+
+    def _wa_panel_api(self, u, method, path):
         if method == "GET" and path == "/api/wa":
-            return self._json(200, wa.panel())
+            return self._json(200, {**wa.panel(), "peran": u["peran"]} if u["uid"] != db.PEMILIK else wa.panel())
         if method != "POST" or path not in ("/api/wa/pengaturan", "/api/wa/uji"):
             return self._json(404, {"error": "tidak ditemukan"})
         if not wa.configured():
@@ -568,8 +621,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(429, {"error": "Coba kirim pesan uji lagi sebentar."})
             try:
                 uji = teks_wa.pesan_uji(wa.pengaturan("laporan_harian"), wa.pengaturan("pengingat_tagihan"))
-                db.meta_set("wa_pilih", "")
-                wa.send_text(config.WA_OWNERS[0], uji, wajib=True)
+                tujuan = orang.nomor_pengguna(db.uid())
+                if not tujuan:
+                    raise wa.WaNonaktif("tidak ada nomor")
+                db.setelan_set("wa_pilih", "")
+                wa.send_text(tujuan[0], uji, wajib=True)
                 return self._json(200, {"ok": True})
             except wa.WaNonaktif:
                 return self._json(409, {"error": "Sambungkan WhatsApp untuk mengirim pesan uji."})
@@ -581,18 +637,22 @@ class Handler(BaseHTTPRequestHandler):
         key, value = next(iter(body.items()))
         if key not in (*wa.PENGATURAN, "aktif") or type(value) is not bool:
             return self._json(400, {"error": "Pengaturan WhatsApp tidak valid."})
-        if key == "aktif":
+        if key == "aktif":  # jeda WhatsApp berlaku untuk semua orang
+            if u["uid"] != db.PEMILIK:
+                return self._json(403, {"error": "Hanya pemilik yang bisa menjeda WhatsApp."})
             db.meta_set("wa_putus", "0" if value else "1")
         else:
-            db.meta_set("wa_" + key, "1" if value else "0")
+            db.setelan_set(key, "1" if value else "0")
         return self._json(200, {"ok": True})
 
     @staticmethod
-    def _tx_push(tx):
+    def _tx_notif(tx):
+        """Transaksi dicatat lewat web: satu kejadian notifikasi (pemasukan ke WhatsApp dan push, pengeluaran ke push)."""
         try:
-            push.enqueue("income" if tx["jenis"] == "masuk" else "expense")
+            notif.catat("pemasukan" if tx["jenis"] == "masuk" else "pengeluaran", f"tx:{tx['id']}",
+                        {"tx": tx["id"], "asal": "web"})
         except sqlite3.Error:
-            log.exception("Antrean push transaksi gagal")
+            log.exception("Kejadian notifikasi transaksi gagal dicatat")
 
     def _receivable_write(self, row_id=None):
         body = self._body()
@@ -618,12 +678,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "Alamat notifikasi tidak didukung."})
         con = db.connect()
         if path == "/api/push/device" and method == "DELETE":
-            push.remove(endpoint)
+            push.remove(endpoint, db.uid())
             return self._json(200, {"ok": True})
         if path == "/api/push/test" and method == "POST":
-            if not _allow("test-push", 4):
+            if not _allow(("test-push", db.uid()), 4):
                 return self._json(429, {"error": "Coba notifikasi uji lagi sebentar."})
-            device = con.execute("SELECT * FROM push_devices WHERE endpoint=?", (endpoint,)).fetchone()
+            device = con.execute("SELECT * FROM push_devices WHERE endpoint=? AND user_id=?", (endpoint, db.uid())).fetchone()
             if device is None:
                 return self._json(404, {"error": "Aktifkan notifikasi di perangkat ini dulu."})
             return self._json(200, {"ok": True}) if push.send(device, "test") else self._json(502, {"error": "Notifikasi uji belum terkirim."})
@@ -632,15 +692,19 @@ class Handler(BaseHTTPRequestHandler):
         data = push.subscription(body)
         if not data:
             return self._json(400, {"error": "Kunci perangkat tidak valid."})
-        if con.execute("SELECT COUNT(*) FROM push_devices WHERE endpoint<>?", (endpoint,)).fetchone()[0] >= 20:
+        if con.execute("SELECT COUNT(*) FROM push_devices WHERE endpoint<>? AND user_id=?",
+                       (endpoint, db.uid())).fetchone()[0] >= push.PERANGKAT_MAKS:
             return self._json(409, {"error": "Batas perangkat notifikasi tercapai."})
+        # Satu peramban hanya milik orang yang terakhir mendaftarkannya (misalnya ganti akun di HP yang sama).
         con.execute(
-            "INSERT INTO push_devices(endpoint,p256dh,auth) VALUES (?,?,?) "
-            "ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh,auth=excluded.auth", data,
+            "INSERT INTO push_devices(endpoint,p256dh,auth,user_id) VALUES (?,?,?,?) "
+            "ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh,auth=excluded.auth,user_id=excluded.user_id",
+            (*data, db.uid()),
         )
         return self._json(200, {"ok": True})
 
     def _dispatch(self):
+        db.pakai(None)  # pengguna hanya ditetapkan sesudah autentikasi, tidak pernah diwarisi
         parts = urllib.parse.urlsplit(self.path)
         path = parts.path
         if path.startswith("/api/"):

@@ -238,7 +238,8 @@ def _drain_photo_q():
             if not _photo_q:
                 return
             uid, mid, file_id = _photo_q[0]
-        read_receipt(uid, mid, file_id)
+        with db.sebagai(db.PEMILIK):  # hanya pemilik yang bisa mengirim struk lewat Telegram
+            read_receipt(uid, mid, file_id)
         with _photo_q_lock:
             _photo_q.popleft()
 
@@ -309,7 +310,7 @@ def set_budget(uid, text):
     if amt["ambiguous"]:
         return tg.tg_send(uid, f"Maksudnya {rp(amt['jumlah'])} atau {rp(amt['jumlah'] * 1000)}? Tulis lengkap ya, misalnya "
                                f"<code>/budgetbaru {amt['jumlah']}rb</code> atau <code>/budgetbaru {amt['jumlah'] * 1000}</code>.")
-    db.meta_set("budget_bulanan", str(amt["jumlah"]))
+    db.setelan_set("anggaran_bulanan", str(amt["jumlah"]))
     tg.tg_send(uid, f"🎯 Budget bulanan diset: {rp(amt['jumlah'])}. Aku hitung sisa kuota harianmu tiap laporan ya 😉")
 
 
@@ -392,7 +393,13 @@ def command(msg):
 
 
 def handle_update(update):
-    """Route one Telegram update (message or callback_query)."""
+    """Route one Telegram update. Telegram hanya untuk pemilik; tamu tidak pernah memegang data keuangan."""
+    dari = ((update.get("callback_query") or update.get("message") or {}).get("from") or {}).get("id")
+    with db.sebagai(db.PEMILIK if dari in config.OWNER_IDS else None):
+        return _handle_update(update)
+
+
+def _handle_update(update):
     if "callback_query" in update:
         return on_callback(update["callback_query"])
     msg = update.get("message")

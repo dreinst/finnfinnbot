@@ -122,7 +122,8 @@ class LaporanWaTest(WaBase):
     def test_piutang_tanpa_push_web_hanya_yang_jatuh_tempo_dan_bersisa(self):
         jam = datetime(2026, 9, 10, 9, 0, tzinfo=config.WIB)
         con = db.connect()
-        con.execute("INSERT INTO receivables VALUES (1, 'abc', 'Nama', 20000, '2026-09-10', '')")
+        con.execute("INSERT INTO receivables (id, request_id, debtor, amount, due_date, note) "
+                    "VALUES (1, 'abc', 'Nama', 20000, '2026-09-10', '')")  # kolom ditulis: receivables kini punya user_id
         con.execute("INSERT INTO receivable_payments VALUES ('bayar', 1, 20000, '2026-09-10')")
         with patch.object(push, "enabled", return_value=False):
             push.tick(jam)

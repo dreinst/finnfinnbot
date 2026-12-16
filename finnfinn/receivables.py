@@ -33,13 +33,21 @@ def valid_request(body):
 
 def list_all():
     return [dict(row) for row in db.connect().execute(
-        SELECT + " GROUP BY r.id ORDER BY r.due_date IS NULL, r.due_date, r.id DESC"
+        SELECT + " WHERE r.user_id=? GROUP BY r.id ORDER BY r.due_date IS NULL, r.due_date, r.id DESC", (db.uid(),)
     )]
 
 
 def get(row_id):
-    row = db.connect().execute(SELECT + " WHERE r.id=? GROUP BY r.id", (row_id,)).fetchone()
+    row = db.connect().execute(SELECT + " WHERE r.id=? AND r.user_id=? GROUP BY r.id", (row_id, db.uid())).fetchone()
     return dict(row) if row else None
+
+
+def jatuh_tempo(hari):
+    """Ada piutang orang ini yang jatuh tempo pada tanggal itu dan belum lunas."""
+    return db.connect().execute(
+        "SELECT 1 FROM receivables r WHERE r.user_id=? AND r.due_date=? AND r.amount > "
+        "(SELECT COALESCE(SUM(amount),0) FROM receivable_payments WHERE receivable_id=r.id)", (db.uid(), hari),
+    ).fetchone() is not None
 
 
 def add(body):
@@ -55,14 +63,16 @@ def add(body):
     fields = (debtor.strip(), body["amount"], due, note.strip())
     con = db.connect()
     row = con.execute(
-        "INSERT INTO receivables(debtor,amount,due_date,note,request_id) VALUES (?,?,?,?,?) "
+        "INSERT INTO receivables(debtor,amount,due_date,note,request_id,user_id) VALUES (?,?,?,?,?,?) "
         "ON CONFLICT(request_id) DO NOTHING RETURNING id",
-        (*fields, body["request_id"]),
+        (*fields, body["request_id"], db.uid()),
     ).fetchone()
     if row:
         return 201, get(row["id"])
-    row = con.execute("SELECT id,debtor,amount,due_date,note FROM receivables WHERE request_id=?", (body["request_id"],)).fetchone()
-    if tuple(row)[1:] != fields:
+    # request_id unik untuk semua orang: milik orang lain dijawab sama seperti bentrok, tanpa isi.
+    row = con.execute("SELECT id,debtor,amount,due_date,note FROM receivables WHERE request_id=? AND user_id=?",
+                      (body["request_id"], db.uid())).fetchone()
+    if row is None or tuple(row)[1:] != fields:
         return 409, {"error": "Permintaan ini sudah dipakai untuk piutang lain."}
     return 200, get(row["id"])
 

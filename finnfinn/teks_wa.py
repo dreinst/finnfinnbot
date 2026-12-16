@@ -482,6 +482,13 @@ Balas kartu draf tertentu untuk mengubah draf itu saja.
 *urungkan* kembalikan dari Sampah
 *laporan* · *minggu ini* · *bulan ini*
 *masuk web* tautan masuk ke web"""
+BANTUAN_PEMILIK = """
+
+*Orang*
+*undang 0812 3456 7890 Budi*
+*orang* lihat daftar
+*nonaktifkan 0812...* cabut akses
+*aktifkan 0812...* buka lagi"""
 PETUNJUK = """Aku belum menemukan nominalnya 🙈
 Contoh: *kopi 38rb gopay*
 atau kirim foto struk.
@@ -540,6 +547,69 @@ SUARA_HENING = "Suaranya tidak terdengar jelas 🙉 Coba ulangi di tempat yang l
 def suara_tanpa_nominal(dengar):
     return "\n".join([f"🎧 _\"{bersih(dengar)}\"_", "Aku belum menangkap nominalnya.",
                       "Ulangi dengan nominal, misalnya \"kopi dua puluh ribu pakai gopay\"."])
+
+
+# ---------- orang ----------
+
+KHUSUS_PEMILIK = "Perintah itu khusus pemilik Gufinn."
+
+
+def sambutan(nama):
+    return "\n".join([f"👋 *Halo {bersih(nama)}, selamat datang di Gufinn*",
+                      "Aku bantu mencatat keuanganmu.", "Catatanmu hanya terlihat olehmu.", "",
+                      "Coba kirim: *kopi 25rb gopay*", "Bisa juga foto struk atau pesan suara.", "",
+                      "*menu* semua perintah", "*masuk web* buka di web"])
+
+
+def orang_diundang(nama, nomor, sambutan_terkirim):
+    lines = [f"✅ *{bersih(nama)} diundang*", nomor]
+    lines.append("Sambutan sudah dikirim." if sambutan_terkirim
+                 else "⚠️ Sambutan belum terkirim. Minta dia mengirim *menu* ke Gufinn.")
+    return "\n".join(lines + ["Catatannya terpisah dari catatanmu."])
+
+
+def orang_diubah(nama, nomor, aktif):
+    if aktif:
+        return "\n".join([f"✅ *{bersih(nama)} aktif lagi*", nomor, "Catatan lamanya masih ada."])
+    return "\n".join([f"⏸ *{bersih(nama)} dinonaktifkan*", nomor, "Pesannya tidak dibalas lagi.",
+                      "Catatannya tetap disimpan."])
+
+
+def daftar_orang(orang):
+    anggota = [o for o in orang if o["peran"] == "anggota"]
+    lines = [f"👥 *{len(orang)} orang di Gufinn*"]
+    for o in orang:
+        status = "pemilik" if o["peran"] == "pemilik" else "aktif" if o["aktif"] else "nonaktif"
+        lines.append(f"• {potong(bersih(o['nama']), 20)} {o['nomor']} · {status}".replace("  ", " "))
+    if not anggota:
+        lines += ["", "Belum ada anggota.", "Undang: *undang 0812 3456 7890 Budi*"]
+    return "\n".join(lines)
+
+
+# ---------- notifikasi ----------
+
+ASAL = {"web": "lewat web", "hermes": "lewat Hermes", "aplikasi": "lewat aplikasi"}
+
+
+def pemasukan_dicatat(tx, hari_ini, asal=""):
+    """Pemasukan yang dicatat di luar chat (web, aplikasi, API). Catatan dari chat sudah dibalas "Tersimpan"."""
+    d = date.fromisoformat(tx["tanggal"])
+    rincian = [f"💳 {tx['dompet']}"] if tx["dompet"] else []
+    rincian.append(f"🕙 {kapan(tx['tanggal'], tx['waktu'], hari_ini)}")
+    lines = ["💰 *Pemasukan dicatat*" + (f" {ASAL[asal]}" if asal in ASAL else ""),
+             f"*{rp(tx['jumlah'])}* · {label_kategori_pendek(tx['kategori'], tx['subkategori'])}",
+             " · ".join(rincian)]
+    if tx["catatan"] and tx["catatan"] != tx["subkategori"]:
+        lines.append(f"🗒 {potong(bersih(tx['catatan']), 30)}")
+    awal, akhir = _bulan_dari(d, hari_ini)
+    masuk, keluar = report.sums(awal.isoformat(), akhir.isoformat())[:2]
+    bulan = nama_bulan(d, hari_ini)
+    lines += ["", f"{bulan} masuk *{rp(masuk)}*", f"{bulan} keluar {rp(keluar)}", _baris_sisa(masuk, keluar)]
+    return "\n".join(lines + ["", "Salah? Ubah atau hapus di web."])
+
+
+def draf_menunggu(n):
+    return "\n".join([f"📥 *{n} draf belum disimpan*", "Balas *draf* untuk melihatnya,", "atau *ok semua* untuk menyimpan yang siap."])
 
 
 # ---------- tautan dan pesan uji ----------

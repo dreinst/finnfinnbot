@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta
 from functools import partial
 
-from . import config, db, ocr, parse, stt, wa
+from . import config, db, ocr, orang, parse, stt, wa
 from . import teks_wa as tw
 
 log = logging.getLogger("finnfinn.wachat")
@@ -242,7 +242,7 @@ def draf_aktif(pesan):
 
 
 def _pick_get():
-    raw = db.meta_get("wa_pilih")
+    raw = db.setelan("wa_pilih")
     try:
         pick = json.loads(raw) if raw else None
     except ValueError:
@@ -253,11 +253,11 @@ def _pick_get():
 
 
 def _pick_set(draft_id, leaves):
-    db.meta_set("wa_pilih", json.dumps({"draft": draft_id, "ids": [c["id"] for c in leaves], "at": time.time()}))
+    db.setelan_set("wa_pilih", json.dumps({"draft": draft_id, "ids": [c["id"] for c in leaves], "at": time.time()}))
 
 
 def _pick_clear():
-    db.meta_set("wa_pilih", "")
+    db.setelan_set("wa_pilih", "")
 
 
 def daftar_kategori(pesan, d, leaves, judul):
@@ -407,9 +407,9 @@ def cmd_draf(pesan, _arg):
 
 def _wa_tx(deleted):
     row = db.connect().execute(
-        "SELECT * FROM transactions WHERE asal='whatsapp' AND " +
+        "SELECT * FROM transactions WHERE user_id=? AND asal='whatsapp' AND " +
         ("deleted_at >= datetime('now','-30 days') ORDER BY deleted_at DESC, id DESC" if deleted
-         else "deleted_at IS NULL ORDER BY id DESC") + " LIMIT 1").fetchone()
+         else "deleted_at IS NULL ORDER BY id DESC") + " LIMIT 1", (db.uid(),)).fetchone()
     return dict(row) if row else None
 
 
@@ -462,9 +462,28 @@ def _teks_tautan_masuk():
 
 
 def kirim_tautan_masuk(nomor):
-    wa.send_text(nomor, _teks_tautan_masuk())
-    _pick_clear()
+    """Dijalankan di antrean kirim: tautan dibuat untuk pemilik nomor itu, dan hanya kalau orangnya masih aktif."""
+    user_id = orang.uid_nomor(nomor)
+    if user_id is None:
+        return
+    with db.sebagai(user_id):
+        wa.send_text(nomor, _teks_tautan_masuk())
+        _pick_clear()
     log.info("tautan masuk web dikirim")
+
+
+def kirim_sambutan(user_id):
+    """Sambutan sekali untuk anggota baru → True kalau terkirim. Galat WAHA tidak dilempar (undangan tetap sah)."""
+    nomor = orang.nomor_pengguna(user_id)
+    if not nomor or user_id == db.PEMILIK:
+        return False
+    try:
+        wa.send_text(nomor[0], tw.sambutan(orang.nama(user_id)), wajib=True)
+    except wa.WahaError as e:
+        log.warning("sambutan anggota %s belum terkirim: %s", user_id, e)
+        return False
+    log.info("sambutan anggota %s dikirim", user_id)
+    return True
 
 
 def cmd_link(pesan, _arg):
@@ -474,7 +493,55 @@ def cmd_link(pesan, _arg):
 
 
 def cmd_bantuan(pesan, _arg):
-    balas(pesan, tw.BANTUAN)
+    balas(pesan, tw.BANTUAN + (tw.BANTUAN_PEMILIK if db.uid() == db.PEMILIK else ""))
+
+
+# ---------- orang (khusus pemilik) ----------
+
+NOMOR = r"(\+?\d[\d .\-]{6,20}\d)"
+PERINTAH_ORANG = (
+    ("undang", re.compile(r"undang\s+" + NOMOR + r"(?:\s+(.+))?", re.I)),
+    ("nonaktifkan", re.compile(r"(?:nonaktifkan|matikan)\s+" + NOMOR, re.I)),
+    ("aktifkan", re.compile(r"aktifkan\s+" + NOMOR, re.I)),
+)
+DAFTAR_ORANG = {"orang", "daftar orang", "anggota", "daftar anggota"}
+
+
+def perintah_orang(pesan, teks):
+    """→ True kalau pesan ini perintah orang (sudah dijawab). Anggota diberi tahu bahwa ini khusus pemilik."""
+    t = " ".join(teks.split())
+    if norm(t) in DAFTAR_ORANG:
+        if db.uid() != db.PEMILIK:
+            return False  # kata biasa untuk anggota, biarkan jalur lain menjawab
+        balas(pesan, tw.daftar_orang(orang.daftar()))
+        return True
+    for nama, rx in PERINTAH_ORANG:
+        m = rx.fullmatch(t.strip(" .!"))
+        if not m:
+            continue
+        if db.uid() != db.PEMILIK:
+            balas(pesan, tw.KHUSUS_PEMILIK)
+            return True
+        try:
+            if nama == "undang":
+                baru = orang.undang(m.group(1), m.group(2) or "")
+                log.info("anggota %s diundang lewat WhatsApp", baru["id"])
+                pesan["balasan"].append(partial(_kirim_undangan, pesan["nomor"], pesan.get("reply_id"), baru))
+                _pick_clear()
+                return True
+            row = orang.cari_anggota(m.group(1))
+            row = orang.set_aktif(row["id"], nama == "aktifkan")
+            log.info("anggota %s %s lewat WhatsApp", row["id"], nama)
+            balas(pesan, tw.orang_diubah(row["nama"], orang.samar(row["nomor"]), bool(row["aktif"])))
+        except orang.Ditolak as e:
+            balas(pesan, f"⚠️ {e}")
+        return True
+    return False
+
+
+def _kirim_undangan(nomor_pemilik, reply_id, baru):
+    terkirim = kirim_sambutan(baru["id"])
+    wa.send_text(nomor_pemilik, tw.orang_diundang(baru["nama"], orang.samar(baru["nomor"]), terkirim), reply_to=reply_id)
 
 
 def perintah(t, pesan=None):
@@ -506,11 +573,11 @@ def perintah(t, pesan=None):
 
 
 def petunjuk(pesan):
-    last = float(db.meta_get("wa_petunjuk_at") or 0)
+    last = float(db.setelan("wa_petunjuk_at") or 0)
     if time.time() - last < HINT_EVERY:
         log.info("pesan %s tanpa nominal, petunjuk sudah dikirim baru-baru ini", pesan["id"])
         return
-    db.meta_set("wa_petunjuk_at", str(time.time()))
+    db.setelan_set("wa_petunjuk_at", str(time.time()))
     balas(pesan, tw.PETUNJUK)
 
 
@@ -518,12 +585,14 @@ def on_text(pesan, teks):
     t = norm(teks)
     if not t:
         return
+    if perintah_orang(pesan, teks):
+        return
     pick = _pick_get()
     if re.fullmatch(r"\d{1,2}", t):
         if pick:
             return pilih_nomor(pesan, int(t))
         # isi yang masih ada di sini berarti daftarnya sudah lewat waktu
-        return balas(pesan, tw.DAFTAR_KEDALUWARSA if db.meta_get("wa_pilih") else tw.ANGKA_SAJA)
+        return balas(pesan, tw.DAFTAR_KEDALUWARSA if db.setelan("wa_pilih") else tw.ANGKA_SAJA)
     name, arg = perintah(t, pesan)
     if name:
         log.info("pesan %s: perintah %s", pesan["id"], name)

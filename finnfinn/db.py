@@ -1,3 +1,4 @@
+import contextvars
 import os
 import sqlite3
 import time
@@ -6,6 +7,35 @@ from contextlib import contextmanager
 
 _local = threading.local()
 _path = None
+PEMILIK = 1  # id pengguna pemilik; semua data dari sebelum ada banyak orang menjadi miliknya
+_pengguna = contextvars.ContextVar("pengguna", default=None)
+
+
+class TanpaPengguna(RuntimeError):
+    """Fungsi data dipanggil tanpa pengguna aktif. Sengaja gagal, bukan jatuh ke pemilik."""
+
+
+def uid():
+    """Id pengguna aktif di konteks ini; galat kalau belum ditetapkan."""
+    u = _pengguna.get()
+    if u is None:
+        raise TanpaPengguna("pengguna belum ditetapkan")
+    return u
+
+
+def pakai(u):
+    """Tetapkan pengguna aktif untuk sisa konteks ini (handler web: satu thread per permintaan). None mengosongkan."""
+    _pengguna.set(u)
+
+
+@contextmanager
+def sebagai(u):
+    """Jalankan blok sebagai pengguna u, lalu kembalikan pengguna sebelumnya."""
+    token = _pengguna.set(u)
+    try:
+        yield u
+    finally:
+        _pengguna.reset(token)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -105,9 +135,88 @@ CREATE TABLE IF NOT EXISTS drafts (
   pesan_id    TEXT NOT NULL DEFAULT '',
   balasan_id  TEXT NOT NULL DEFAULT '',
   dikirim_at  TEXT NOT NULL,
-  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  user_id     INTEGER NOT NULL DEFAULT 1
 );
 """
+
+# Tabel untuk banyak orang. Dijalankan per pernyataan di dalam transaksi migrasi (executescript selalu COMMIT dulu).
+MULTI_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS users (
+  id          INTEGER PRIMARY KEY,
+  nama        TEXT NOT NULL,
+  nomor       TEXT UNIQUE,
+  peran       TEXT NOT NULL DEFAULT 'anggota' CHECK (peran IN ('pemilik','anggota')),
+  aktif       INTEGER NOT NULL DEFAULT 1 CHECK (aktif IN (0,1)),
+  diundang_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  nonaktif_at TEXT,
+  CHECK ((peran = 'pemilik') = (nomor IS NULL))
+)""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_pemilik ON users (peran) WHERE peran = 'pemilik'",
+    """CREATE TABLE IF NOT EXISTS user_meta (
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  k       TEXT NOT NULL,
+  v       TEXT,
+  PRIMARY KEY (user_id, k)
+)""",
+    """CREATE TABLE IF NOT EXISTS sesi_web (
+  token_hash TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  expires_at INTEGER NOT NULL
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_sesi_web_user ON sesi_web (user_id)",
+    """CREATE TABLE IF NOT EXISTS notifikasi (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id),
+  jenis        TEXT NOT NULL,
+  kunci        TEXT NOT NULL,
+  data         TEXT NOT NULL DEFAULT '{}',
+  dibuat_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  diperluas_at TEXT,
+  UNIQUE (user_id, jenis, kunci)
+)""",
+    """CREATE TABLE IF NOT EXISTS notifikasi_kirim (
+  notifikasi_id INTEGER NOT NULL REFERENCES notifikasi(id),
+  saluran       TEXT NOT NULL CHECK (saluran IN ('whatsapp','push','aplikasi')),
+  status        TEXT NOT NULL DEFAULT 'antre' CHECK (status IN ('antre','terkirim','gagal','lewati')),
+  percobaan     INTEGER NOT NULL DEFAULT 0,
+  diproses_at   TEXT,
+  PRIMARY KEY (notifikasi_id, saluran)
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_notifikasi_kirim_antre ON notifikasi_kirim (status) WHERE status = 'antre'",
+    """CREATE TABLE IF NOT EXISTS koreksi (
+  id         INTEGER PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  sumber     TEXT NOT NULL CHECK (sumber IN ('suara','struk')),
+  salah      TEXT NOT NULL,
+  benar      TEXT NOT NULL,
+  jumlah     INTEGER NOT NULL DEFAULT 1,
+  dibuat_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  dipakai_at TEXT,
+  UNIQUE (user_id, sumber, salah)
+)""",
+]
+# Tabel lama yang mendapat pemilik baris. Bawaan 1 supaya kode HEAD (yang tidak mengenal kolom ini) tetap bisa menulis.
+DIMILIKI = ("transactions", "drafts", "receivables", "push_devices", "wa_login_tokens")
+CATEGORIES_SCHEMA = """CREATE TABLE categories (
+  id          INTEGER PRIMARY KEY,
+  jenis       TEXT NOT NULL CHECK (jenis IN ('masuk','keluar')),
+  kategori    TEXT NOT NULL,
+  subkategori TEXT NOT NULL,
+  ikon        TEXT NOT NULL DEFAULT 'category',
+  urutan      INTEGER NOT NULL DEFAULT 0,
+  aktif       INTEGER NOT NULL DEFAULT 1,
+  user_id     INTEGER REFERENCES users(id)
+)"""
+# Pengaturan pemilik yang sudah ada di HEAD tetap di tabel meta dengan nama lama (satu tempat, dan terbaca saat mundur).
+META_PEMILIK = {
+    "anggaran_bulanan": "budget_bulanan",
+    "laporan_harian": "wa_laporan_harian",
+    "pengingat_tagihan": "wa_pengingat_tagihan",
+    "wa_pilih": "wa_pilih",
+    "wa_petunjuk_at": "wa_petunjuk_at",
+    "laporan_mulai": "wa_laporan_mulai",
+}
 
 SEED = [
     ("masuk", "Gaji", "Umum", "payments"),
@@ -183,10 +292,12 @@ def init(path):
             # Tautan editor lama tidak boleh menunjuk ke draf baru setelah draf sebelumnya dihapus.
             con.execute("ALTER TABLE drafts RENAME TO drafts_lama")
             con.execute(DRAFT_SCHEMA)
-            con.execute("INSERT INTO drafts SELECT * FROM drafts_lama")
+            kolom = ",".join(_kolom(con, "drafts_lama"))
+            con.execute(f"INSERT INTO drafts ({kolom}) SELECT {kolom} FROM drafts_lama")
             con.execute("DROP TABLE drafts_lama")
         else:
             con.execute(DRAFT_SCHEMA)
+        _migrasi_banyak_orang(con)
         con.commit()
     except Exception:
         con.rollback()
@@ -195,8 +306,41 @@ def init(path):
     con.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', '1')")
 
 
+def _kolom(con, tabel):
+    return [row["name"] for row in con.execute(f"PRAGMA table_info({tabel})")]
+
+
+def _migrasi_banyak_orang(con):
+    """Idempoten, di dalam transaksi init. Tidak menghapus data; kode HEAD tetap bisa membuka hasilnya."""
+    for stmt in MULTI_SCHEMA:
+        con.execute(stmt)
+    con.execute("INSERT OR IGNORE INTO users (id, nama, nomor, peran) VALUES (?, 'Pemilik', NULL, 'pemilik')", (PEMILIK,))
+    for tabel in DIMILIKI:
+        if "user_id" not in _kolom(con, tabel):
+            con.execute(f"ALTER TABLE {tabel} ADD COLUMN user_id INTEGER NOT NULL DEFAULT {PEMILIK}")
+    for stmt in ("CREATE INDEX IF NOT EXISTS idx_tx_user_tanggal ON transactions (user_id, tanggal, waktu)",
+                 "CREATE INDEX IF NOT EXISTS idx_drafts_user ON drafts (user_id, id)",
+                 "CREATE INDEX IF NOT EXISTS idx_receivables_user ON receivables (user_id)",
+                 "CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices (user_id)"):
+        con.execute(stmt)
+    if "user_id" not in _kolom(con, "categories"):
+        # Unik global diganti unik per pemilik (NULL = bawaan bersama). Id dipertahankan; semua baris lama jadi bawaan.
+        con.execute(CATEGORIES_SCHEMA.replace("CREATE TABLE categories", "CREATE TABLE categories_baru"))
+        con.execute("INSERT INTO categories_baru (id, jenis, kategori, subkategori, ikon, urutan, aktif) "
+                    "SELECT id, jenis, kategori, subkategori, ikon, urutan, aktif FROM categories")
+        con.execute("DROP TABLE categories")
+        con.execute("ALTER TABLE categories_baru RENAME TO categories")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_kategori_milik "
+                "ON categories (IFNULL(user_id, 0), jenis, kategori, subkategori)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_kategori_user ON categories (user_id)")
+    # Sesi web lama milik pemilik disalin sekali. Tabel lama tidak diubah karena HEAD menulisnya tanpa nama kolom.
+    if con.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('sesi_web_disalin', '1')").rowcount:
+        con.execute("INSERT OR IGNORE INTO sesi_web (token_hash, user_id, expires_at) "
+                    "SELECT token_hash, ?, expires_at FROM web_sessions WHERE expires_at > ?", (PEMILIK, int(time.time())))
+
+
 def seed():
-    """Insert the default categories; no-op when the table already has rows."""
+    """Insert the default categories (bawaan bersama); no-op when the table already has rows."""
     con = connect()
     if con.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
         return
@@ -206,9 +350,11 @@ def seed():
 
 def _insert_tx(con, tx):
     return con.execute(
-        "INSERT INTO transactions (jenis,jumlah,kategori,subkategori,catatan,tanggal,waktu,sumber,dompet,asal) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO transactions (jenis,jumlah,kategori,subkategori,catatan,tanggal,waktu,sumber,dompet,asal,user_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (tx["jenis"], tx["jumlah"], tx["kategori"], tx["subkategori"], tx.get("catatan", ""),
-         tx["tanggal"], tx.get("waktu", ""), tx.get("sumber", "teks"), tx.get("dompet", ""), tx.get("asal", ""))).lastrowid
+         tx["tanggal"], tx.get("waktu", ""), tx.get("sumber", "teks"), tx.get("dompet", ""), tx.get("asal", ""),
+         uid())).lastrowid
 
 
 def add_tx(tx):
@@ -216,7 +362,8 @@ def add_tx(tx):
 
 
 def get_tx(tx_id):
-    row = connect().execute("SELECT * FROM transactions WHERE id=? AND deleted_at IS NULL", (tx_id,)).fetchone()
+    row = connect().execute("SELECT * FROM transactions WHERE id=? AND user_id=? AND deleted_at IS NULL",
+                            (tx_id, uid())).fetchone()
     return dict(row) if row else None
 
 
@@ -225,132 +372,178 @@ def update_tx(tx_id, patch):
     if cols:
         sets = ", ".join(c + "=?" for c in cols)
         connect().execute(
-            f"UPDATE transactions SET {sets}, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND deleted_at IS NULL",
-            [patch[c] for c in cols] + [tx_id])
+            f"UPDATE transactions SET {sets}, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
+            "WHERE id=? AND user_id=? AND deleted_at IS NULL",
+            [patch[c] for c in cols] + [tx_id, uid()])
     return get_tx(tx_id)
 
 
 def delete_tx(tx_id):
     return connect().execute(
-        "UPDATE transactions SET deleted_at=datetime('now') WHERE id=? AND deleted_at IS NULL",
-        (tx_id,)).rowcount == 1
+        "UPDATE transactions SET deleted_at=datetime('now') WHERE id=? AND user_id=? AND deleted_at IS NULL",
+        (tx_id, uid())).rowcount == 1
 
 
 def restore_tx(tx_id):
     return connect().execute(
-        "UPDATE transactions SET deleted_at=NULL WHERE id=? AND deleted_at >= datetime('now','-30 days')",
-        (tx_id,)).rowcount == 1
+        "UPDATE transactions SET deleted_at=NULL WHERE id=? AND user_id=? AND deleted_at >= datetime('now','-30 days')",
+        (tx_id, uid())).rowcount == 1
 
 
 def list_trash():
     return [dict(r) for r in connect().execute(
-        "SELECT * FROM transactions WHERE deleted_at >= datetime('now','-30 days') ORDER BY deleted_at DESC, id DESC")]
+        "SELECT * FROM transactions WHERE user_id=? AND deleted_at >= datetime('now','-30 days') "
+        "ORDER BY deleted_at DESC, id DESC", (uid(),))]
 
 
 def clean_trash():
+    """Semua orang sekaligus: hanya membuang catatan Sampah yang sudah lewat 30 hari."""
     connect().execute("DELETE FROM transactions WHERE deleted_at < datetime('now','-30 days')")
 
 
 def wallet_totals():
     return [dict(r) for r in connect().execute(
         "SELECT dompet, SUM(CASE WHEN jenis='masuk' THEN jumlah ELSE -jumlah END) AS total, COUNT(*) AS n "
-        "FROM transactions WHERE deleted_at IS NULL GROUP BY dompet ORDER BY dompet COLLATE NOCASE")]
+        "FROM transactions WHERE user_id=? AND deleted_at IS NULL GROUP BY dompet ORDER BY dompet COLLATE NOCASE",
+        (uid(),))]
 
 
-def save_web_session(token_hash, expires_at):
+# ---------- sesi web dan tautan masuk (sebelum ada pengguna aktif, jadi id pengguna diberikan langsung) ----------
+
+def save_web_session(token_hash, expires_at, user_id):
     con = connect()
-    con.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (int(time.time()),))
-    con.execute("INSERT INTO web_sessions VALUES (?,?)", (token_hash, expires_at))
+    con.execute("DELETE FROM sesi_web WHERE expires_at <= ?", (int(time.time()),))
+    con.execute("INSERT INTO sesi_web (token_hash, user_id, expires_at) VALUES (?,?,?)", (token_hash, user_id, expires_at))
+
+
+def web_session_user(token_hash):
+    """→ id pengguna pemilik sesi yang masih berlaku dan orangnya aktif, atau None."""
+    row = connect().execute(
+        "SELECT s.user_id FROM sesi_web s JOIN users u ON u.id = s.user_id "
+        "WHERE s.token_hash=? AND s.expires_at>? AND u.aktif=1", (token_hash, int(time.time()))).fetchone()
+    return row[0] if row else None
 
 
 def web_session_valid(token_hash):
-    return connect().execute("SELECT 1 FROM web_sessions WHERE token_hash=? AND expires_at>?",
-                             (token_hash, int(time.time()))).fetchone() is not None
+    return web_session_user(token_hash) is not None
 
 
 def delete_web_session(token_hash):
-    connect().execute("DELETE FROM web_sessions WHERE token_hash=?", (token_hash,))
+    con = connect()
+    con.execute("DELETE FROM sesi_web WHERE token_hash=?", (token_hash,))
+    con.execute("DELETE FROM web_sessions WHERE token_hash=?", (token_hash,))  # salinan lama jangan bisa hidup lagi
 
 
-def save_wa_login(token_hash, expires_at):
+def save_wa_login(token_hash, expires_at, user_id=None):
     """Simpan hash token tautan masuk (tokennya sendiri tidak pernah disimpan); token lama dibersihkan."""
     con = connect()
     con.execute("DELETE FROM wa_login_tokens WHERE expires_at <= ?", (int(time.time()) - 86400,))
-    con.execute("INSERT INTO wa_login_tokens (token_hash, expires_at) VALUES (?,?)", (token_hash, expires_at))
+    con.execute("INSERT INTO wa_login_tokens (token_hash, expires_at, user_id) VALUES (?,?,?)",
+                (token_hash, expires_at, uid() if user_id is None else user_id))
 
 
 def use_wa_login(token_hash):
-    """Pakai token sekali: True hanya untuk pemakaian pertama sebelum kedaluwarsa."""
+    """Pakai token sekali → id pengguna (hanya pemakaian pertama sebelum kedaluwarsa, orangnya aktif), atau None."""
     now = int(time.time())
-    return connect().execute(
-        "UPDATE wa_login_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at > ?",
-        (now, token_hash, now)).rowcount == 1
+    row = connect().execute(
+        "UPDATE wa_login_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at > ? "
+        "AND user_id IN (SELECT id FROM users WHERE aktif=1) RETURNING user_id", (now, token_hash, now)).fetchone()
+    return row[0] if row else None
 
+
+# ---------- transaksi: daftar dan ringkasan ----------
 
 def list_tx(frm, to):
     rows = connect().execute(
-        "SELECT * FROM transactions WHERE deleted_at IS NULL AND tanggal BETWEEN ? AND ? ORDER BY tanggal DESC, waktu DESC, id DESC", (frm, to))
+        "SELECT * FROM transactions WHERE user_id=? AND deleted_at IS NULL AND tanggal BETWEEN ? AND ? "
+        "ORDER BY tanggal DESC, waktu DESC, id DESC", (uid(), frm, to))
     return [dict(r) for r in rows]
 
 
 def summary(frm, to):
     """→ (per (jenis,kategori,subkategori) rows, per (tanggal,jenis) rows) for the inclusive date range."""
-    con = connect()
+    con, u = connect(), uid()
     by_cat = con.execute(
         "SELECT jenis, kategori, subkategori, SUM(jumlah) AS total, COUNT(*) AS n FROM transactions "
-        "WHERE deleted_at IS NULL AND tanggal BETWEEN ? AND ? GROUP BY 1,2,3 ORDER BY total DESC", (frm, to))
+        "WHERE user_id=? AND deleted_at IS NULL AND tanggal BETWEEN ? AND ? GROUP BY 1,2,3 ORDER BY total DESC",
+        (u, frm, to))
     by_day = con.execute(
         "SELECT tanggal, jenis, SUM(jumlah) AS total FROM transactions "
-        "WHERE deleted_at IS NULL AND tanggal BETWEEN ? AND ? GROUP BY 1,2 ORDER BY 1", (frm, to))
+        "WHERE user_id=? AND deleted_at IS NULL AND tanggal BETWEEN ? AND ? GROUP BY 1,2 ORDER BY 1", (u, frm, to))
     return [dict(r) for r in by_cat], [dict(r) for r in by_day]
 
 
 def keluar_per_dompet(frm, to):
     """→ [{dompet, total}] pengeluaran per dompet, terbesar dulu."""
     return [dict(r) for r in connect().execute(
-        "SELECT dompet, SUM(jumlah) AS total FROM transactions "
-        "WHERE deleted_at IS NULL AND jenis='keluar' AND tanggal BETWEEN ? AND ? GROUP BY dompet ORDER BY total DESC, dompet",
-        (frm, to))]
+        "SELECT dompet, SUM(jumlah) AS total FROM transactions WHERE user_id=? AND deleted_at IS NULL AND jenis='keluar' "
+        "AND tanggal BETWEEN ? AND ? GROUP BY dompet ORDER BY total DESC, dompet", (uid(), frm, to))]
 
 
 def jumlah_sejenis(jenis, kategori, sub, frm, to):
     """→ daftar nominal catatan sejenis, untuk median."""
     return [r[0] for r in connect().execute(
-        "SELECT jumlah FROM transactions WHERE deleted_at IS NULL AND jenis=? AND kategori=? AND subkategori=? "
-        "AND tanggal BETWEEN ? AND ?", (jenis, kategori, sub, frm, to))]
+        "SELECT jumlah FROM transactions WHERE user_id=? AND deleted_at IS NULL AND jenis=? AND kategori=? "
+        "AND subkategori=? AND tanggal BETWEEN ? AND ?", (uid(), jenis, kategori, sub, frm, to))]
+
+
+# ---------- kategori: bawaan bersama (user_id NULL, dikelola pemilik) + tambahan milik sendiri ----------
+
+def _kategori_dict(row):
+    d = dict(row)
+    d["milik"] = "sendiri" if d.pop("user_id") is not None else "bawaan"
+    return d
 
 
 def categories():
-    return [dict(r) for r in connect().execute("SELECT * FROM categories ORDER BY aktif DESC, jenis, urutan, id")]
+    return [_kategori_dict(r) for r in connect().execute(
+        "SELECT * FROM categories WHERE user_id IS NULL OR user_id=? ORDER BY aktif DESC, jenis, urutan, id", (uid(),))]
 
 
 def save_categories(items):
-    """Full replace; a renamed leaf cascades to its transactions. Raises IntegrityError on duplicates, ValueError when empty."""
+    """Full replace dari kategori yang boleh diubah orang ini: pemilik mengelola bawaan, anggota hanya tambahannya
+    sendiri (kategori bawaan di daftar anggota dilewati). Ganti nama ikut mengubah transaksi yang memakainya.
+    Raises IntegrityError on duplicates, ValueError when empty."""
     if not items:
         raise ValueError("kategori kosong")
-    con = connect()
-    old = {c["id"]: c for c in categories()}
+    con, u = connect(), uid()
+    pemilik = u == PEMILIK
+    milik = "user_id IS NULL" if pemilik else "user_id = ?"
+    arg = () if pemilik else (u,)
+    old = {r["id"]: dict(r) for r in con.execute(f"SELECT * FROM categories WHERE {milik}", arg)}
+    bawaan = {} if pemilik else {r["id"]: (r["jenis"], r["kategori"], r["subkategori"])
+                                 for r in con.execute("SELECT * FROM categories WHERE user_id IS NULL")}
     con.execute("BEGIN")
     try:
         keep = []
         for n, c in enumerate(items):
+            if c.get("id") in bawaan:
+                continue
             vals = (c["kategori"], c["subkategori"], c.get("ikon", "category"), c.get("urutan", n), int(c.get("aktif", 1)))
             o = old.get(c.get("id"))
+            jenis = o["jenis"] if o else c["jenis"]
+            if (jenis,) + vals[:2] in bawaan.values():
+                raise sqlite3.IntegrityError("kategori sudah ada di bawaan")
             if o:
                 if (o["kategori"], o["subkategori"]) != vals[:2]:
-                    con.execute("UPDATE transactions SET kategori=?, subkategori=? WHERE jenis=? AND kategori=? AND subkategori=?",
-                                vals[:2] + (o["jenis"], o["kategori"], o["subkategori"]))
-                con.execute("UPDATE categories SET kategori=?, subkategori=?, ikon=?, urutan=?, aktif=? WHERE id=?", vals + (o["id"],))
+                    con.execute("UPDATE transactions SET kategori=?, subkategori=? WHERE jenis=? AND kategori=? "
+                                "AND subkategori=?" + ("" if pemilik else " AND user_id=?"),
+                                vals[:2] + (o["jenis"], o["kategori"], o["subkategori"]) + arg)
+                con.execute("UPDATE categories SET kategori=?, subkategori=?, ikon=?, urutan=?, aktif=? WHERE id=?",
+                            vals + (o["id"],))
                 keep.append(o["id"])
             else:
-                keep.append(con.execute("INSERT INTO categories (jenis,kategori,subkategori,ikon,urutan,aktif) VALUES (?,?,?,?,?,?)",
-                                        (c["jenis"],) + vals).lastrowid)
-        con.execute(f"DELETE FROM categories WHERE id NOT IN ({','.join('?' * len(keep))})", keep)
+                keep.append(con.execute(
+                    "INSERT INTO categories (jenis,kategori,subkategori,ikon,urutan,aktif,user_id) VALUES (?,?,?,?,?,?,?)",
+                    (c["jenis"],) + vals + (None if pemilik else u,)).lastrowid)
+        con.execute(f"DELETE FROM categories WHERE {milik} AND id NOT IN ({','.join('?' * len(keep))})", arg + tuple(keep))
         con.execute("COMMIT")
     except Exception:
         con.execute("ROLLBACK")
         raise
 
+
+# ---------- tamu Telegram (jalur lama, tanpa data keuangan) ----------
 
 def guest_upsert(tg_id):
     connect().execute("INSERT OR IGNORE INTO guests (tg_id) VALUES (?)", (tg_id,))
@@ -379,25 +572,25 @@ DRAFT_COLS = ("jenis", "jumlah", "kategori", "subkategori", "catatan", "tanggal"
 
 
 def add_draft(d):
-    cols = [c for c in DRAFT_COLS + ("asal", "pesan_id", "dikirim_at") if c in d]
+    cols = [c for c in DRAFT_COLS + ("asal", "pesan_id", "dikirim_at") if c in d] + ["user_id"]
     row = connect().execute(
         f"INSERT INTO drafts ({','.join(cols)}) VALUES ({','.join('?' * len(cols))}) RETURNING *",
-        [d[c] for c in cols],
+        [d[c] for c in cols[:-1]] + [uid()],
     ).fetchone()
     return dict(row)
 
 
 def get_draft(draft_id):
-    row = connect().execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()
+    row = connect().execute("SELECT * FROM drafts WHERE id=? AND user_id=?", (draft_id, uid())).fetchone()
     return dict(row) if row else None
 
 
 def list_drafts():
-    return [dict(r) for r in connect().execute("SELECT * FROM drafts ORDER BY id DESC")]
+    return [dict(r) for r in connect().execute("SELECT * FROM drafts WHERE user_id=? ORDER BY id DESC", (uid(),))]
 
 
 def latest_draft():
-    row = connect().execute("SELECT * FROM drafts ORDER BY id DESC LIMIT 1").fetchone()
+    row = connect().execute("SELECT * FROM drafts WHERE user_id=? ORDER BY id DESC LIMIT 1", (uid(),)).fetchone()
     return dict(row) if row else None
 
 
@@ -406,8 +599,8 @@ def draft_by_message(msg_id):
     if not msg_id:
         return None
     row = connect().execute(
-        "SELECT * FROM drafts WHERE pesan_id=? OR instr(',' || balasan_id || ',', ',' || ? || ',') > 0 ORDER BY id DESC LIMIT 1",
-        (msg_id, msg_id)).fetchone()
+        "SELECT * FROM drafts WHERE user_id=? AND (pesan_id=? OR instr(',' || balasan_id || ',', ',' || ? || ',') > 0) "
+        "ORDER BY id DESC LIMIT 1", (uid(), msg_id, msg_id)).fetchone()
     return dict(row) if row else None
 
 
@@ -416,8 +609,8 @@ def update_draft(draft_id, patch):
     if not cols:
         return get_draft(draft_id)
     row = connect().execute(
-        f"UPDATE drafts SET {', '.join(c + '=?' for c in cols)} WHERE id=? RETURNING *",
-        [patch[c] for c in cols] + [draft_id],
+        f"UPDATE drafts SET {', '.join(c + '=?' for c in cols)} WHERE id=? AND user_id=? RETURNING *",
+        [patch[c] for c in cols] + [draft_id, uid()],
     ).fetchone()
     return dict(row) if row else None
 
@@ -427,11 +620,18 @@ def add_draft_card(draft_id, msg_id):
     d = get_draft(draft_id)
     if d and msg_id and "," not in msg_id:
         ids = [x for x in d["balasan_id"].split(",") if x][-4:] + [msg_id]
-        connect().execute("UPDATE drafts SET balasan_id=? WHERE id=?", (",".join(ids), draft_id))
+        connect().execute("UPDATE drafts SET balasan_id=? WHERE id=? AND user_id=?", (",".join(ids), draft_id, uid()))
+
+
+def jumlah_draf_lama(detik):
+    """Jumlah draf orang ini yang sudah menunggu lebih dari `detik` detik."""
+    return connect().execute(
+        "SELECT COUNT(*) FROM drafts WHERE user_id=? AND created_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)",
+        (uid(), f"-{int(detik)} seconds")).fetchone()[0]
 
 
 def delete_draft(draft_id):
-    return connect().execute("DELETE FROM drafts WHERE id=?", (draft_id,)).rowcount == 1
+    return connect().execute("DELETE FROM drafts WHERE id=? AND user_id=?", (draft_id, uid())).rowcount == 1
 
 
 def commit_draft(draft_id, tx):
@@ -440,7 +640,7 @@ def commit_draft(draft_id, tx):
     con = connect()
     con.execute("SAVEPOINT simpan_draf")
     try:
-        if con.execute("DELETE FROM drafts WHERE id=?", (draft_id,)).rowcount != 1:
+        if con.execute("DELETE FROM drafts WHERE id=? AND user_id=?", (draft_id, uid())).rowcount != 1:
             return None
         tx_id = _insert_tx(con, tx)
     except BaseException:
@@ -449,6 +649,79 @@ def commit_draft(draft_id, tx):
     finally:
         con.execute("RELEASE simpan_draf")
     return get_tx(tx_id)
+
+
+# ---------- orang ----------
+
+def pengguna(user_id):
+    row = connect().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def pengguna_nomor(nomor):
+    """Anggota dengan nomor itu (aktif atau tidak), atau None. Nomor pemilik tidak disimpan di sini."""
+    row = connect().execute("SELECT * FROM users WHERE nomor=?", (nomor,)).fetchone() if nomor else None
+    return dict(row) if row else None
+
+
+def daftar_pengguna():
+    return [dict(r) for r in connect().execute("SELECT * FROM users ORDER BY id")]
+
+
+def tambah_pengguna(nama, nomor, diundang_at):
+    row = connect().execute("INSERT INTO users (nama, nomor, peran, diundang_at) VALUES (?,?,'anggota',?) RETURNING *",
+                            (nama, nomor, diundang_at)).fetchone()
+    return dict(row)
+
+
+def set_aktif_pengguna(user_id, aktif):
+    """Aktifkan atau nonaktifkan anggota. Menonaktifkan mencabut sesi web dan tautan masuk; data tidak disentuh."""
+    con = connect()
+    con.execute("SAVEPOINT aktif_pengguna")  # bisa dipanggil di dalam transaksi kotak masuk WhatsApp
+    try:
+        n = con.execute("UPDATE users SET aktif=?, nonaktif_at=CASE WHEN ? THEN NULL ELSE "
+                        "strftime('%Y-%m-%dT%H:%M:%SZ','now') END WHERE id=? AND peran='anggota'",
+                        (1 if aktif else 0, 1 if aktif else 0, user_id)).rowcount
+        if n and not aktif:
+            con.execute("DELETE FROM sesi_web WHERE user_id=?", (user_id,))
+            con.execute("DELETE FROM wa_login_tokens WHERE user_id=? AND used_at IS NULL", (user_id,))
+    except BaseException:
+        con.execute("ROLLBACK TO aktif_pengguna")
+        raise
+    finally:
+        con.execute("RELEASE aktif_pengguna")
+    return n == 1
+
+
+# ---------- pengaturan dan keadaan per orang ----------
+
+def setelan(k, default=None, user_id=None):
+    u = uid() if user_id is None else user_id
+    if u == PEMILIK and k in META_PEMILIK:
+        return meta_get(META_PEMILIK[k], default)
+    row = connect().execute("SELECT v FROM user_meta WHERE user_id=? AND k=?", (u, k)).fetchone()
+    return row[0] if row else default
+
+
+def setelan_set(k, v, user_id=None):
+    u = uid() if user_id is None else user_id
+    if u == PEMILIK and k in META_PEMILIK:
+        return meta_set(META_PEMILIK[k], v)
+    connect().execute("INSERT OR REPLACE INTO user_meta (user_id, k, v) VALUES (?,?,?)", (u, k, v))
+
+
+# ---------- koreksi belajar (wadah; belum dipakai pembaca suara dan struk) ----------
+
+def tambah_koreksi(sumber, salah, benar):
+    connect().execute(
+        "INSERT INTO koreksi (user_id, sumber, salah, benar) VALUES (?,?,?,?) ON CONFLICT (user_id, sumber, salah) "
+        "DO UPDATE SET benar=excluded.benar, jumlah=jumlah + 1", (uid(), sumber, salah.strip().lower(), benar.strip()))
+
+
+def daftar_koreksi(sumber):
+    return [dict(r) for r in connect().execute(
+        "SELECT salah, benar, jumlah FROM koreksi WHERE user_id=? AND sumber=? ORDER BY jumlah DESC, id",
+        (uid(), sumber))]
 
 
 def claim(kind, key):

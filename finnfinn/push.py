@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from . import config, db, receivables, teks_wa, wa
+from . import config, db, receivables
 
 log = logging.getLogger("finnfinn.push")
 PAYLOADS = {
@@ -12,7 +12,10 @@ PAYLOADS = {
     "income": ("Pemasukan dicatat", "Buka Gufinn untuk melihat transaksi.", "/gufinn#arus-kas"),
     "expense": ("Pengeluaran dicatat", "Buka Gufinn untuk melihat transaksi.", "/gufinn#arus-kas"),
     "due": ("Piutang jatuh tempo", "Buka Gufinn untuk melihat piutang.", "/gufinn#piutang"),
+    "draft": ("Draf menunggu", "Ada catatan WhatsApp yang belum disimpan.", "/gufinn"),
 }
+PERANGKAT_MAKS = 20  # per orang
+DRAF_JAM = 19  # pengingat draf menunggu paling cepat jam ini, sekali sehari
 
 
 def enabled():
@@ -46,8 +49,12 @@ def subscription(body):
     return endpoint, p256dh, auth
 
 
-def remove(endpoint):
-    db.connect().execute("DELETE FROM push_devices WHERE endpoint=?", (endpoint,))
+def remove(endpoint, user_id=None):
+    """user_id None hanya untuk alamat yang ditolak penyedia push (404/410), siapa pun pemiliknya."""
+    if user_id is None:
+        db.connect().execute("DELETE FROM push_devices WHERE endpoint=?", (endpoint,))
+    else:
+        db.connect().execute("DELETE FROM push_devices WHERE endpoint=? AND user_id=?", (endpoint, user_id))
 
 
 def send(row, kind):
@@ -83,52 +90,24 @@ def send(row, kind):
     return False
 
 
-def enqueue(kind):
-    if enabled():
-        db.connect().execute(
-            "INSERT INTO push_pending(kind) SELECT ? WHERE EXISTS (SELECT 1 FROM push_devices)", (kind,)
-        )
-
-
 def tick(now):
-    ingat_wa = wa.active() and wa.pengaturan("pengingat_tagihan")
-    if not enabled() and not ingat_wa:
-        return
-    con = db.connect()
-    devices = list(con.execute("SELECT * FROM push_devices ORDER BY created_at LIMIT 20")) if enabled() else []
-    if not devices and not ingat_wa:
-        return
+    """Kejadian terjadwal per orang (piutang jatuh tempo, draf menunggu), lalu kirim notifikasi yang antre."""
+    from . import notif, orang  # notif memakai modul ini untuk mengirim push
+
     today = now.date().isoformat()
-    if now.hour >= 9 and con.execute(
-        "SELECT 1 FROM receivables r WHERE r.due_date=? AND r.amount > "
-        "(SELECT COALESCE(SUM(amount),0) FROM receivable_payments WHERE receivable_id=r.id)",
-        (today,),
-    ).fetchone():
-        if devices and db.claim("push_piutang", today):
-            enqueue("due")
-        if ingat_wa and db.claim("wa_piutang", today):
-            semua = [r for r in receivables.list_all() if r["due_date"] and r["amount"] > r["paid"]]
-            teks = teks_wa.piutang_jatuh_tempo([r for r in semua if r["due_date"] == today],
-                                               sum(r["due_date"] < today for r in semua),
-                                               f"{config.GUFINN_ORIGIN}{PAYLOADS['due'][2]}")
-            try:
-                wa.send_owners(teks)
-            except wa.WahaBelumTerkirim:
-                db.unclaim("wa_piutang", today)
-            except wa.WahaError:
-                pass  # Tahan klaim jika pesan mungkin sudah terkirim.
-    if not devices:
-        return
-    con.execute("DELETE FROM push_pending WHERE created_at < datetime('now','-1 day')")
-    for _ in range(10):
-        event = con.execute(
-            "DELETE FROM push_pending WHERE id=(SELECT MIN(id) FROM push_pending) RETURNING kind"
-        ).fetchone()
-        if not event:
-            break
-        for device in devices:
-            if con.execute("SELECT 1 FROM push_devices WHERE endpoint=?", (device["endpoint"],)).fetchone():
-                send(device, event["kind"])
+    con = db.connect()
+    con.execute("DELETE FROM push_pending WHERE created_at < datetime('now','-1 day')")  # antrean lama HEAD
+    for u in orang.semua_aktif():
+        with db.sebagai(u):
+            if now.hour >= 9 and receivables.jatuh_tempo(today):
+                # Pengingat yang sudah dikirim kode lama hari ini tidak dikirim lagi sesudah rilis.
+                lama = {s for s, kind in (("whatsapp", "wa_piutang"), ("push", "push_piutang"))
+                        if u == db.PEMILIK and con.execute("SELECT 1 FROM sent_reports WHERE kind=? AND period_key=?",
+                                                           (kind, today)).fetchone()}
+                notif.catat("piutang", today, {"tanggal": today}, kecuali=lama)
+            if now.hour >= DRAF_JAM and db.jumlah_draf_lama(3600):
+                notif.catat("draf", today)
+    notif.proses(now)
 
 
 def loop(stop):
