@@ -98,16 +98,23 @@ def tick(now):
     con = db.connect()
     con.execute("DELETE FROM push_pending WHERE created_at < datetime('now','-1 day')")  # antrean lama HEAD
     for u in orang.semua_aktif():
-        with db.sebagai(u):
-            if now.hour >= 9 and receivables.jatuh_tempo(today):
-                # Pengingat yang sudah dikirim kode lama hari ini tidak dikirim lagi sesudah rilis.
-                lama = {s for s, kind in (("whatsapp", "wa_piutang"), ("push", "push_piutang"))
-                        if u == db.PEMILIK and con.execute("SELECT 1 FROM sent_reports WHERE kind=? AND period_key=?",
-                                                           (kind, today)).fetchone()}
-                notif.catat("piutang", today, {"tanggal": today}, kecuali=lama)
-            if now.hour >= DRAF_JAM and db.jumlah_draf_lama(3600):
-                notif.catat("draf", today)
+        try:
+            _jadwal_orang(con, notif, u, now, today)
+        except Exception as e:  # galat satu orang tidak boleh menahan pengingat dan kiriman orang lain
+            log.error("kejadian terjadwal orang %s gagal: %s", u, type(e).__name__)
     notif.proses(now)
+
+
+def _jadwal_orang(con, notif, u, now, today):
+    with db.sebagai(u):
+        if now.hour >= 9 and receivables.jatuh_tempo(today):
+            # Pengingat yang sudah dikirim kode lama hari ini tidak dikirim lagi sesudah rilis.
+            lama = {s for s, kind in (("whatsapp", "wa_piutang"), ("push", "push_piutang"))
+                    if u == db.PEMILIK and con.execute("SELECT 1 FROM sent_reports WHERE kind=? AND period_key=?",
+                                                       (kind, today)).fetchone()}
+            notif.catat("piutang", today, {"tanggal": today}, kecuali=lama)
+        if now.hour >= DRAF_JAM and db.jumlah_draf_lama(3600):
+            notif.catat("draf", today)
 
 
 def loop(stop):

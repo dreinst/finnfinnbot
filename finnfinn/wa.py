@@ -145,8 +145,9 @@ def _worker_error(label, e, diterima_at=None, user_id=db.PEMILIK):
         nama = type(e).__name__
         if diterima_at and user_id is not None and user_id != db.PEMILIK:
             try:
-                send_user(user_id, teks_wa.pesan_gagal(datetime.fromtimestamp(diterima_at, config.WIB), nama))
-            except WahaError:
+                if user_id:
+                    send_user(user_id, teks_wa.pesan_gagal(datetime.fromtimestamp(diterima_at, config.WIB), nama))
+            except (WahaError, ValueError):  # ValueError: baru saja dinonaktifkan
                 pass
             return
         if diterima_at:
@@ -359,11 +360,14 @@ def _pesan_event(ev, diterima_at):
 
 
 def _pengirim(event_json):
-    """Id pengguna pengirim event mentah dari kotak masuk, untuk memberi tahu orang yang tepat saat gagal."""
+    """Id pengguna pengirim event mentah dari kotak masuk, untuk memberi tahu orang yang tepat saat gagal. 0 = nomornya
+    terbaca tapi bukan pemilik dan bukan anggota aktif (misalnya baru dinonaktifkan): pemilik tidak diberi tahu.
+    None = pengirim tidak terbaca."""
     try:
         p = json.loads(event_json).get("payload") or {}
         info = (p.get("_data") or {}).get("Info") or {}
-        return orang.uid_nomor(sender_number(str(p.get("from") or ""), str(info.get("SenderAlt") or "")))
+        nomor = sender_number(str(p.get("from") or ""), str(info.get("SenderAlt") or ""))
+        return orang.uid_nomor(nomor) or (0 if nomor else None)
     except Exception:
         return None
 

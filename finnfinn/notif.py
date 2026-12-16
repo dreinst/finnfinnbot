@@ -171,13 +171,23 @@ def proses(sekarang=None, batas=20):
     for r in antre:
         if r["user_id"] not in aktif:
             status = "lewati"
+        elif not con.execute("UPDATE notifikasi_kirim SET status='gagal', diproses_at=datetime('now') "
+                             "WHERE notifikasi_id=? AND saluran=? AND status='antre'",
+                             (r["notifikasi_id"], r["saluran"])).rowcount:
+            continue  # sudah diambil pemroses lain
         else:
+            # Ditandai gagal SEBELUM dikirim: kalau proses mati di tengah kiriman, sesudah restart baris ini tidak
+            # dikirim ulang (lebih baik satu kabar hilang daripada dobel). Status akhirnya ditulis di bawah.
             try:
                 data = json.loads(r["data"]) if r["data"] else {}
             except ValueError:
                 data = {}
-            with db.sebagai(r["user_id"]):
-                status = _KIRIM[r["saluran"]](con, r, data, hari_ini)
+            try:
+                with db.sebagai(r["user_id"]):
+                    status = _KIRIM[r["saluran"]](con, r, data, hari_ini)
+            except Exception as e:  # satu baris rusak tidak boleh menahan kiriman orang lain
+                log.error("notifikasi %s lewat %s gagal: %s", r["notifikasi_id"], r["saluran"], type(e).__name__)
+                status = "gagal"
         con.execute("UPDATE notifikasi_kirim SET status=?, percobaan=percobaan + ?, diproses_at=datetime('now') "
                     "WHERE notifikasi_id=? AND saluran=?",
                     (status, 0 if status == "antre" and r["saluran"] == "whatsapp" and not wa.active() else 1,

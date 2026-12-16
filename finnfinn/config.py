@@ -24,11 +24,16 @@ WIB = ZoneInfo("Asia/Jakarta")
 
 def nomor_wa(s):
     """Nomor WhatsApp apa pun bentuknya (08…, +62…, 62…, 8…) jadi digit berawalan 62; '' kalau tidak masuk akal."""
-    d = "".join(c for c in str(s or "") if c.isdigit())
-    if d.startswith("0"):
+    s = str(s or "").strip()
+    d = "".join(c for c in s if c.isdigit())
+    if s.startswith("+") or d.startswith("00"):
+        d = d[2:] if d.startswith("00") else d  # kode negara sudah ditulis: +81…, 0081…
+    elif d.startswith("0"):
         d = "62" + d[1:]
     elif d.startswith("8"):
         d = "62" + d
+    if d.startswith("620"):
+        d = "62" + d[3:]  # +62 0812… atau 62 0812…
     return d if 9 <= len(d) <= 15 else ""
 
 
