@@ -54,7 +54,7 @@ class MasukWaTest(WaBase):
         self.assertEqual((status, body), (200, {"ok": True, "pesan": web.WA_LINK_REPLY}))
         self.assertEqual([m["chatId"] for m in self.waha.sent], [OWNER + "@c.us"])
         teks = self.waha.texts()[0]
-        self.assertIn("Berlaku 10 menit, sekali pakai.", teks)
+        self.assertIn("Berlaku 10 menit", teks)
         self.assertIn("abaikan", teks)
         self.assertFalse(self.waha.sent[0]["linkPreview"])
         token = self.token()

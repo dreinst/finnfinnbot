@@ -28,7 +28,7 @@ class SuaraTest(ChatBase):
         run.assert_called_once_with(b"OggS-suara")
         d = db.list_drafts()[0]
         self.assertEqual((d["jumlah"], d["sumber"], d["dompet"], d["catatan"], d["bukti"]), (38000, "suara", "GoPay", "Kopi Tuku", teks))
-        self.assertIn(f'🎙 Aku dengar: "{teks}"', self.last())
+        self.assertIn(f'🎧 _"{teks}"_', self.last())
         self.say("ok")
         tx = db.connect().execute("SELECT sumber, asal FROM transactions").fetchone()
         self.assertEqual(tuple(tx), ("teks", "whatsapp"))  # CHECK sumber tidak diubah; suara disimpan sebagai teks
@@ -36,7 +36,7 @@ class SuaraTest(ChatBase):
     def test_tanpa_nominal_dan_hening(self):
         with unittest.mock.patch.object(stt, "run", return_value={"teks": "halo apa kabar", "detik": 2}):
             self.voice()
-        self.assertIn("belum ada nominalnya", self.last())
+        self.assertIn("belum menangkap nominalnya", self.last())
         with unittest.mock.patch.object(stt, "run", return_value={"teks": " ", "detik": 2}):
             self.voice()
         self.assertIn("tidak terdengar jelas", self.last())

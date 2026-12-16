@@ -33,7 +33,7 @@ class StrukTest(ChatBase):
         d = db.list_drafts()[0]
         self.assertEqual((d["jumlah"], d["sumber"], d["dompet"], d["catatan"], d["subkategori"], d["tanggal"], d["waktu"]),
                          (87500, "struk", "GoPay", "Indomaret", "Groceries", "2026-09-06", "19:42"))
-        self.assertIn("Dari foto struk 🧾", self.last())
+        self.assertIn("Draf dari struk", self.last())
         self.say("ok")
         tx = db.connect().execute("SELECT * FROM transactions").fetchone()
         self.assertEqual((tx["sumber"], tx["asal"], tx["jumlah"]), ("struk", "whatsapp", 87500))
@@ -49,8 +49,8 @@ class StrukTest(ChatBase):
             self.photo()
         d = db.list_drafts()[0]
         self.assertIsNone(d["jumlah"])
-        self.assertIn("Total belum terbaca dari struk.", self.last())
-        self.assertIn("Balas *ubah 38rb*", self.last())
+        self.assertIn("Total tidak terbaca", self.last())
+        self.assertIn("*ubah 38rb*", self.last())
         self.say("ok")
         self.assertIn("Nominalnya belum ada", self.last())
         self.say("ubah 45rb")
@@ -91,6 +91,6 @@ class StrukTest(ChatBase):
             self.assertIn("tidak bisa kuambil", self.last())
             config.OCR_ENABLED = False
             self.photo()
-            self.assertIn("nonaktif", self.last())
+            self.assertIn("sedang mati", self.last())
         run.assert_not_called()
         self.assertEqual(db.list_drafts(), [])

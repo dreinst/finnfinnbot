@@ -305,6 +305,21 @@ def summary(frm, to):
     return [dict(r) for r in by_cat], [dict(r) for r in by_day]
 
 
+def keluar_per_dompet(frm, to):
+    """→ [{dompet, total}] pengeluaran per dompet, terbesar dulu."""
+    return [dict(r) for r in connect().execute(
+        "SELECT dompet, SUM(jumlah) AS total FROM transactions "
+        "WHERE deleted_at IS NULL AND jenis='keluar' AND tanggal BETWEEN ? AND ? GROUP BY dompet ORDER BY total DESC, dompet",
+        (frm, to))]
+
+
+def jumlah_sejenis(jenis, kategori, sub, frm, to):
+    """→ daftar nominal catatan sejenis, untuk median."""
+    return [r[0] for r in connect().execute(
+        "SELECT jumlah FROM transactions WHERE deleted_at IS NULL AND jenis=? AND kategori=? AND subkategori=? "
+        "AND tanggal BETWEEN ? AND ?", (jenis, kategori, sub, frm, to))]
+
+
 def categories():
     return [dict(r) for r in connect().execute("SELECT * FROM categories ORDER BY aktif DESC, jenis, urutan, id")]
 

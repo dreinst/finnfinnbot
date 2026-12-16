@@ -1,0 +1,393 @@
+"""Semua teks chat WhatsApp Gufinn, langsung dalam format WhatsApp. Modul ini hanya menyusun teks, tidak mengirim
+dan tidak mengubah data.
+
+Aturan teks: satu informasi per baris, sasaran paling banyak 34 karakter terlihat, perintah ditulis *tebal*.
+"""
+import calendar
+from datetime import date, timedelta
+
+from . import db, report
+
+BULAN = report.BULAN
+BULAN_FULL = report.BULAN_FULL
+HARI = report.HARI
+rp = report.rp
+
+
+# ---------- fungsi bantu ----------
+
+def bersih(s):
+    """Catatan dari pengguna atau struk: tanda pisah panjang dijadikan tanda hubung biasa."""
+    return str(s or "").replace("—", "-").replace("–", "-")
+
+
+def potong(teks, n):
+    """Potong di batas kata, tambah … kalau terpotong. Hasilnya tidak lebih dari n karakter."""
+    s = " ".join(str(teks or "").split())
+    if len(s) <= n:
+        return s
+    kepala = s[:n].rsplit(" ", 1)[0] if " " in s[:n] else s[:n - 1]
+    return kepala.rstrip(" ,.;:-") + "…"
+
+
+def hari_tanggal(d, hari_ini):
+    return f"{HARI[d.weekday()]}, {d.day} {BULAN[d.month - 1]}" + (f" {d.year}" if d.year != hari_ini.year else "")
+
+
+def kapan(tanggal, waktu, hari_ini):
+    """"hari ini 10.23", "kemarin 19.00", "Sab, 6 Sep 19.42"."""
+    jam = (waktu or "").replace(":", ".")
+    try:
+        d = date.fromisoformat(tanggal)
+    except ValueError:
+        return jam
+    sebut = ("hari ini" if d == hari_ini else "kemarin" if d == hari_ini - timedelta(1)
+             else hari_tanggal(d, hari_ini))
+    return f"{sebut} {jam}" if jam else sebut
+
+
+def ikon(kategori):
+    i = report.ikon(kategori)
+    return "🏷" if i == "•" else i
+
+
+def nama_leaf(kategori, sub):
+    return kategori if sub == "Umum" else sub
+
+
+def label_kategori(kategori, sub):
+    return f"{ikon(kategori)} {kategori}" + ("" if sub == "Umum" else f" › {sub}")
+
+
+def label_kategori_pendek(kategori, sub):
+    return f"{ikon(kategori)} {nama_leaf(kategori, sub)}"
+
+
+def _nominal(d):
+    return rp(d["jumlah"]) if d["jumlah"] else "Tanpa nominal"
+
+
+def _nama(d):
+    return potong(bersih(d["catatan"] or nama_leaf(d["kategori"], d["subkategori"])), 40)
+
+
+def _item(d):
+    return " · ".join(x for x in (_nominal(d), _nama(d)) if x)
+
+
+def rentang_lalu(frm, to, satuan="bulan", penuh=False):
+    """Periode sebelumnya yang sama panjang. Bulan: tanggal 1 sampai tanggal yang sama bulan lalu (dijepit ke akhir
+    bulan); penuh=True berarti seluruh bulan lalu."""
+    if satuan == "minggu":
+        return frm - timedelta(7), to - timedelta(7)
+    if satuan == "tahun":
+        return date(frm.year - 1, 1, 1), date(frm.year - 1, 12, 31)
+    akhir = frm - timedelta(1)
+    sampai = akhir if penuh else akhir.replace(day=min(to.day, akhir.day))
+    return akhir.replace(day=1), sampai
+
+
+def banding(frm, to, satuan="bulan", penuh=False):
+    """Total keluar periode sebelumnya yang sama panjang."""
+    a, b = rentang_lalu(frm, to, satuan, penuh)
+    return report.sums(a.isoformat(), b.isoformat())[1]
+
+
+def kalimat_banding(keluar, lalu, nama):
+    """"" kalau tidak ada pembanding."""
+    if not lalu:
+        return ""
+    pct = round((keluar - lalu) * 100 / lalu)
+    if abs(pct) < 5:
+        return f"hampir sama dengan {nama}"
+    return f"{abs(pct)}% lebih {'boros' if pct > 0 else 'hemat'} dari {nama}"
+
+
+def banding_bulan(hari, keluar):
+    """Kalimat perbandingan bulan berjalan (tanggal 1 sampai `hari`) dengan rentang sama bulan lalu."""
+    frm = hari.replace(day=1)
+    a, b = rentang_lalu(frm, hari)
+    nama = (f"1 {BULAN[a.month - 1]}" if b.day == 1 else f"1-{b.day} {BULAN[a.month - 1]}")
+    return kalimat_banding(keluar, banding(frm, hari), nama)
+
+
+def anggaran(hari):
+    """→ (anggaran, terpakai, sisa, hari_tersisa termasuk hari ini), atau None kalau anggaran belum diatur."""
+    total = report.budget_bulanan()
+    if not total:
+        return None
+    terpakai = report.sums(hari.replace(day=1).isoformat(), hari.isoformat())[1]
+    return total, terpakai, total - terpakai, calendar.monthrange(hari.year, hari.month)[1] - hari.day + 1
+
+
+def _baris_anggaran(hari, label):
+    a = anggaran(hari)
+    if a is None:
+        return []
+    return [f"🎯 {label} {rp(a[2])}" if a[2] >= 0 else f"🎯 Anggaran lewat {rp(-a[2])}"]
+
+
+def _bulan_dari(d, hari_ini):
+    """→ (awal, akhir) bulan tanggal d; bulan berjalan berhenti di hari ini."""
+    awal = d.replace(day=1)
+    if (d.year, d.month) == (hari_ini.year, hari_ini.month):
+        return awal, max(d, hari_ini)
+    return awal, d.replace(day=calendar.monthrange(d.year, d.month)[1])
+
+
+def _total_bulan(jenis, d, hari_ini):
+    awal, akhir = _bulan_dari(d, hari_ini)
+    masuk, keluar = report.sums(awal.isoformat(), akhir.isoformat())[:2]
+    return masuk if jenis == "masuk" else keluar
+
+
+# ---------- kartu draf ----------
+
+JUDUL = {"teks": "📝 *Draf baru*", "struk": "🧾 *Draf dari struk*", "suara": "🎙 *Draf dari pesan suara*"}
+
+
+def judul_ganti(apa):
+    return f"✏️ *{apa} diganti*"
+
+
+def kartu(d, hari_ini, *, judul="", baru="", peringatan=(), dengar="", sesudah=(), jumlah_draf=1):
+    """baru = baris yang baru diubah: "nominal" | "jenis" | "kategori" | "dompet"."""
+    def tanda(*nama):
+        return " (baru)" if baru in nama else ""
+
+    nominal = f"*{rp(d['jumlah'])}* {d['jenis']}" if d["jumlah"] else "*Nominal belum ada*"
+    lines = [judul or JUDUL.get(d["sumber"], JUDUL["teks"]), nominal + tanda("nominal", "jenis"), *peringatan]
+    if dengar:
+        lines.append(f"🎧 _\"{bersih(dengar)}\"_")
+    lines.append(label_kategori(d["kategori"], d["subkategori"]) + tanda("kategori") if d["kategori"]
+                 else "🏷 Kategori belum ketemu")
+    if d["catatan"]:
+        lines.append(f"🗒 {bersih(d['catatan'])}")
+    jam = "🕙" if d["tanggal"] == hari_ini.isoformat() else "📅"
+    lines.append(f"💳 {d['dompet'] or '_belum dipilih_'}{tanda('dompet')} · {jam} {kapan(d['tanggal'], d['waktu'], hari_ini)}")
+    lines += sesudah
+    lines.append("")
+    if not d["jumlah"]:
+        lines.append("Balas nominalnya, misalnya *ubah 38rb*.")
+    elif not d["kategori"]:
+        lines += ["Balas *kategori* untuk memilih, lalu *ok*.", "*batal* untuk buang."]
+    else:
+        lines += ["*ok* simpan · *batal* buang", "✏️ *ubah 40rb* · *kategori* · *dompet bca*"]
+    if jumlah_draf > 1:
+        lines.append(f"📥 Ada {jumlah_draf} draf menunggu. Balas *draf*.")
+    return "\n".join(lines)
+
+
+def dibaca_ribuan(angka, jumlah):
+    return f"ℹ️ \"{angka}\" kubaca {rp(jumlah)}."
+
+
+# ---------- tersimpan, buang, daftar draf ----------
+
+SALAH_HAPUS = "Salah? Balas *hapus*."
+
+
+def tersimpan(tx, hari_ini):
+    d = date.fromisoformat(tx["tanggal"])
+    bulan = BULAN_FULL[hari_ini.month - 1]
+    dompet = [f"💳 {tx['dompet']}"] if tx["dompet"] else []
+    lines = ["✅ *Tersimpan*",
+             f"{rp(tx['jumlah'])} {tx['jenis']} · {label_kategori_pendek(tx['kategori'], tx['subkategori'])}",
+             " · ".join(dompet + [f"🕙 {kapan(d.isoformat(), tx['waktu'], hari_ini)}"]), ""]
+    awal = hari_ini.replace(day=1)
+    masuk_bulan, keluar_bulan = report.sums(awal.isoformat(), hari_ini.isoformat())[:2]
+    if tx["jenis"] == "masuk":
+        lines += [f"{bulan} masuk *{rp(masuk_bulan)}*", f"{bulan} keluar {rp(keluar_bulan)}",
+                  f"Sisa {rp(masuk_bulan - keluar_bulan)}"]
+    else:
+        hari = report.sums(hari_ini.isoformat(), hari_ini.isoformat())[1]
+        lines += [f"Hari ini keluar *{rp(hari)}*", f"{bulan} keluar *{rp(keluar_bulan)}*"]
+        banding_ = banding_bulan(hari_ini, keluar_bulan)
+        if banding_:
+            lines.append(banding_[0].upper() + banding_[1:])
+        lines += _baris_anggaran(hari_ini, "Sisa anggaran")
+        if tx["dompet"]:
+            total = next((w["total"] for w in db.keluar_per_dompet(awal.isoformat(), hari_ini.isoformat())
+                          if w["dompet"] == tx["dompet"]), 0)
+            lines.append(f"💳 {tx['dompet']} {bulan} keluar {rp(total)}")
+    return "\n".join(lines + ["", SALAH_HAPUS])
+
+
+def _paling_banyak(baris, n=5):
+    return baris[:n] + ([f"…dan {len(baris) - n} lagi"] if len(baris) > n else [])
+
+
+def simpan_semua(saved, sisa, hari_ini):
+    """saved = transaksi yang baru disimpan, sisa = draf yang belum lengkap."""
+    lines = []
+    if saved:
+        lines.append(f"✅ *{len(saved)} draf tersimpan*")
+        lines += _paling_banyak([f"• {rp(t['jumlah'])}{' masuk' if t['jenis'] == 'masuk' else ''} · {_nama(t)}"
+                                 for t in saved])
+        if len(saved) > 1:
+            for jenis in ("keluar", "masuk"):
+                total = sum(t["jumlah"] for t in saved if t["jenis"] == jenis)
+                if total:
+                    lines.append(f"Total {jenis} {rp(total)}")
+        hari = report.sums(hari_ini.isoformat(), hari_ini.isoformat())[1]
+        lines += ["", f"Hari ini keluar *{rp(hari)}*",
+                  f"{BULAN_FULL[hari_ini.month - 1]} keluar *{rp(_total_bulan('keluar', hari_ini, hari_ini))}*"]
+    else:
+        lines.append("Belum ada draf yang lengkap untuk disimpan.")
+    if sisa:
+        lines += ["", f"⏳ {len(sisa)} draf belum lengkap:"]
+        lines += _paling_banyak([f"• {_nominal(d)} · {potong(bersih(d['catatan']), 30) or 'tanpa catatan'} "
+                                 f"({'kategori?' if d['jumlah'] else 'nominal?'})" for d in sisa])
+        lines.append("Balas kartunya, lalu *kategori*." if any(d["jumlah"] for d in sisa)
+                     else "Balas kartunya, lalu *ubah 38rb*.")
+    return "\n".join(lines)
+
+
+def draf_dibuang(d, sisa):
+    return "\n".join(["🗑 *Draf dibuang*", _item(d)]
+                     + ([f"📥 Masih ada {sisa} draf. Balas *draf*."] if sisa else []))
+
+
+def daftar_draf(drafts, siap, hari_ini):
+    """drafts terbaru dulu; siap = id draf yang lengkap."""
+    lines = [f"📥 *{len(drafts)} draf menunggu*", ""]
+    for d in drafts[:10]:
+        status = ("siap disimpan" if d["id"] in siap else
+                  "⚠️ belum ada nominal" if not d["jumlah"] else "⚠️ belum ada kategori")
+        nominal = f"*{rp(d['jumlah'])}*" if d["jumlah"] else "*Tanpa nominal*"
+        lines += [" · ".join(x for x in (f"• {nominal}", _nama(d)) if x),
+                  f"  {kapan(d['tanggal'], d['waktu'], hari_ini)} · {status}"]
+    if len(drafts) > 10:
+        lines.append(f"…dan {len(drafts) - 10} lagi, lihat di web.")
+    lines += ["", "*ok* simpan yang paling atas."]
+    if siap:
+        lines.append(f"*ok semua* simpan yang siap ({len(siap)}).")
+    lines.append("Untuk draf lain, balas kartunya.")
+    return "\n".join(lines)
+
+
+# ---------- hapus dan urungkan ----------
+
+def _item_tx(tx, hari_ini):
+    return f"{_item(tx)} · {kapan(tx['tanggal'], tx['waktu'], hari_ini)}"
+
+
+def _total_sesudah(tx, hari_ini):
+    d = date.fromisoformat(tx["tanggal"])
+    return f"{BULAN_FULL[d.month - 1]} {tx['jenis']} jadi {rp(_total_bulan(tx['jenis'], d, hari_ini))}"
+
+
+def dipindah_ke_sampah(tx, hari_ini):
+    return "\n".join(["🗑 *Dipindah ke Sampah*", _item_tx(tx, hari_ini), _total_sesudah(tx, hari_ini),
+                      "Bisa dikembalikan 30 hari. Balas *urungkan*."])
+
+
+def dikembalikan(tx, hari_ini):
+    return "\n".join(["↩️ *Dikembalikan*", _item_tx(tx, hari_ini), _total_sesudah(tx, hari_ini)])
+
+
+TIDAK_ADA_HAPUS = "Belum ada catatan dari WhatsApp yang bisa dipindah ke Sampah."
+SAMPAH_KOSONG = "Sampah kosong untuk catatan dari WhatsApp."
+
+
+# ---------- kategori dan dompet ----------
+
+def daftar_kategori(leaves, judul):
+    return "\n".join([judul] + [f"{n}. {c['kategori']} › {c['subkategori']}" for n, c in enumerate(leaves, 1)])
+
+
+TULIS_DOMPET = "Tulis nama dompetnya, misalnya *dompet bca*."
+
+
+# ---------- bantuan dan galat ----------
+
+BANTUAN = """📒 *Cara pakai Gufinn*
+Kirim teks, foto struk, atau pesan suara. Contoh: *kopi 38rb gopay*
+
+*Untuk draf*
+*ok* simpan
+*batal* buang
+*ubah 40rb* ganti nominal
+*kategori* pilih kategori
+*dompet bca* ganti dompet
+*masuk* / *keluar* balik jenis
+Balas kartu draf tertentu untuk mengubah draf itu saja.
+
+*Lainnya*
+*draf* lihat draf yang menunggu
+*ok semua* simpan semua yang siap
+*hapus terakhir* catatan terakhir ke Sampah
+*urungkan* kembalikan dari Sampah
+*laporan* · *minggu ini* · *bulan ini*
+*masuk web* tautan masuk ke web"""
+PETUNJUK = """Aku belum menemukan nominalnya 🙈
+Contoh: *kopi 38rb gopay*
+atau kirim foto struk.
+Ketik *menu* untuk semua perintah."""
+
+TIDAK_ADA_DRAF = "👌 Tidak ada draf yang menunggu. Kirim catatan dulu, misalnya *kopi 38rb gopay*."
+DRAF_KOSONG = "👌 Tidak ada draf yang menunggu."
+DRAF_KUTIPAN_HILANG = "Draf itu sudah disimpan atau dibuang. Balas *draf* untuk melihat sisanya."
+DRAF_HILANG_WEB = "Draf itu sudah disimpan atau dibuang di web."
+DRAF_HILANG = "Draf itu sudah tidak ada (mungkin sudah disimpan atau dibuang)."
+NOMINAL_BELUM = "Nominalnya belum ada. Balas *ubah 38rb*, lalu *ok*."
+TULIS_NOMINAL = "Tulis nominalnya, misalnya *ubah 40rb* atau *ubah 125000*."
+DAFTAR_KEDALUWARSA = "Daftar kategori sudah kedaluwarsa. Balas *kategori* lagi."
+KATEGORI_BERUBAH = "Kategori itu sudah berubah. Balas *kategori* untuk melihat lagi."
+AKSES_WEB_MATI = "Akses web belum disiapkan, jadi tautan masuk belum bisa dikirim."
+
+
+def salah_ketik(jumlah):
+    return f"Nominal {rp(jumlah)} kelihatannya salah ketik 🤔 Kirim ulang, misalnya *kopi 25rb*."
+
+
+def pilih_nomor(n):
+    return f"Pilih nomor 1 sampai {n}."
+
+
+# struk
+_KETIK_STRUK = "ketik saja, misalnya *indomaret 87500*."
+STRUK_MATI = "Baca struk sedang mati. Ketik saja, misalnya *indomaret 87500*."
+FOTO_BELUM_SAMPAI = "Fotonya belum sampai ke Gufinn. Kirim ulang sebagai foto biasa ya 📷"
+FOTO_BESAR = "Fotonya terlalu besar (maks 5 MB). Kirim sebagai foto biasa ya 📷"
+FOTO_GAGAL = "Fotonya tidak bisa kuambil. Kirim ulang ya 📷"
+STRUK_SIBUK = "Sedang membaca struk lain. Kirim ulang fotonya sebentar lagi ya ⏳"
+STRUK_LAMA = "Struknya kelamaan dibaca ⏳ Coba foto lebih dekat dan terang, atau " + _KETIK_STRUK
+BUKAN_GAMBAR = "Itu bukan gambar yang bisa kubaca. Kirim sebagai foto biasa ya 📷"
+STRUK_KABUR = "Struknya kurang jelas 🙏 Foto tegak lurus di tempat terang, atau " + _KETIK_STRUK
+STRUK_TANPA_TOTAL = "⚠️ Total tidak terbaca dari struk."
+STRUK_KURANG_YAKIN = "⚠️ Totalnya kurang yakin. Cocokkan dengan struk."
+
+# suara
+_KETIK_SUARA = "etik saja, misalnya *kopi 20rb gopay*."
+SUARA_MATI = "Pesan suara sedang tidak dibaca. K" + _KETIK_SUARA
+SUARA_PANJANG = "Pesan suaranya lebih dari 2 menit. Kirim yang lebih singkat, atau k" + _KETIK_SUARA
+SUARA_BELUM_SAMPAI = "Pesan suaranya belum sampai ke Gufinn. Kirim ulang ya 🎙"
+SUARA_BESAR = "Pesan suaranya terlalu besar. K" + _KETIK_SUARA
+SUARA_GAGAL_AMBIL = "Pesan suaranya tidak bisa kuambil. Kirim ulang ya 🎙"
+SUARA_SIBUK = "Sedang mendengarkan pesan suara lain. Kirim ulang sebentar lagi ya ⏳"
+SUARA_LAMA = "Pesan suaranya kelamaan diproses. K" + _KETIK_SUARA
+SUARA_LEBIH_2_MENIT = "Pesan suaranya lebih dari 2 menit. K" + _KETIK_SUARA
+SUARA_RUSAK = "Suaranya tidak bisa kubaca. K" + _KETIK_SUARA
+SUARA_BELUM_TERBACA = "Suaranya belum bisa kubaca. K" + _KETIK_SUARA
+SUARA_HENING = "Suaranya tidak terdengar jelas 🙉 Coba ulangi di tempat yang lebih tenang, atau k" + _KETIK_SUARA
+
+
+def suara_tanpa_nominal(dengar):
+    return "\n".join([f"🎧 _\"{bersih(dengar)}\"_", "Aku belum menangkap nominalnya.",
+                      "Ulangi dengan nominal, misalnya \"kopi dua puluh ribu pakai gopay\"."])
+
+
+# ---------- tautan dan pesan uji ----------
+
+def tautan_masuk(tautan, sampai):
+    return "\n".join(["🔐 *Tautan masuk Gufinn*", tautan, "", "Buka, lalu tekan *Masuk ke Gufinn*.",
+                      f"Berlaku 10 menit (sampai {sampai.strftime('%H.%M')}), sekali pakai.",
+                      "Kalau kamu tidak meminta, abaikan pesan ini."])
+
+
+def pesan_uji(laporan_harian, pengingat_piutang):
+    nyala = lambda x: "nyala" if x else "mati"
+    return "\n".join(["✅ *Pesan uji dari Gufinn*", "WhatsApp tersambung.",
+                      f"Laporan harian 23.00: {nyala(laporan_harian)}",
+                      f"Pengingat piutang: {nyala(pengingat_piutang)}"])

@@ -139,13 +139,13 @@ def uji(waha, folder):
         media("UJISUARA", "suara-10s.ogg", "audio/ogg", {"audioMessage": {"seconds": 11, "PTT": True}})
         suara = tunggu(lambda: draf("suara"), "draf dari transkripsi", 280)
         assert suara["jumlah"] > 0 and "kopi" in suara["bukti"].lower()
-        tunggu(lambda: pesan("Aku dengar"), "balasan draf suara")
+        tunggu(lambda: pesan("🎧"), "balasan draf suara")
         assert baca_db("SELECT jumlah,sumber FROM drafts ORDER BY id") == [
             (38000, "teks"), (87500, "struk"), (suara["jumlah"], "suara")]
 
         http("POST", f"/api/drafts/{teks_row['id']}/simpan", {**teks_row, "jumlah": 40000}, status=201)
         webhook(event("UJISIMPAN", message={"extendedTextMessage": {"text": "ok", "contextInfo": {"stanzaID": "UJIFOTO"}}}))
-        tunggu(lambda: pesan("Tersimpan ✅"), "konfirmasi simpan lewat chat")
+        tunggu(lambda: pesan("*Tersimpan*"), "konfirmasi simpan lewat chat")
         http("POST", f"/api/drafts/{suara['id']}/simpan", {**suara, "jumlah": 38000}, status=201)
         webhook(event("UJIBUANG", "kopi 41rb"))
         dibuang = tunggu(lambda: draf("teks"), "draf untuk dibuang")

@@ -4,7 +4,7 @@ import time
 import unittest.mock
 from datetime import datetime, timedelta
 
-from finnfinn import config, db, wa, wachat
+from finnfinn import config, db, teks_wa, wa, wachat
 
 from .wa_bantu import OWNER, WaBase, event
 
@@ -64,21 +64,24 @@ class DrafTest(ChatBase):
                          (38000, "Makanan & Minuman", "Makan di luar", "GoPay", "Kopi tuku", "2026-12-16", "10:23"))
         self.assertEqual((d["sumber"], d["asal"], d["pesan_id"], d["balasan_id"]), ("teks", "whatsapp", mid, "GF00001"))
         card = self.last()
-        self.assertEqual(card.split("\n")[:4], ["Draf baru 📝", "Keluar *Rp 38.000*", "Makanan & Minuman › Makan di luar",
-                                                "GoPay · Kopi tuku · 16 Des 10.23"])
-        self.assertIn("Balas *ok* untuk simpan. Bisa juga *ubah 40rb*, *kategori*, *dompet bca*, *masuk*, atau *batal*.", card)
+        baris = card.split("\n")
+        self.assertEqual(baris[:4], ["📝 *Draf baru*", "*Rp 38.000* keluar", "🍽 Makanan & Minuman › Makan di luar", "🗒 Kopi tuku"])
+        self.assertIn(f"💳 GoPay · {'🕙' if wachat.hari_ini().isoformat() == '2026-12-16' else '📅'} "
+                      f"{teks_wa.kapan('2026-12-16', '10:23', wachat.hari_ini())}", baris)
+        self.assertIn("*ok* simpan · *batal* buang\n✏️ *ubah 40rb* · *kategori* · *dompet bca*", card)
         self.assertEqual(self.waha.sent[-1]["reply_to"], f"false_{OWNER}@c.us_{mid}")
         self.say("ok")
         self.assertEqual(db.list_drafts(), [])
         tx = self.txs()[0]
         self.assertEqual((tx["jumlah"], tx["asal"], tx["sumber"], tx["dompet"], tx["catatan"]), (38000, "whatsapp", "teks", "GoPay", "Kopi tuku"))
-        self.assertTrue(self.last().startswith("Tersimpan ✅\nKeluar *Rp 38.000* · Makanan & Minuman › Makan di luar\nHari ini keluar"))
-        self.assertTrue(self.last().endswith("Salah? balas *hapus*"))
+        self.assertTrue(self.last().startswith("✅ *Tersimpan*"))
+        self.assertIn("Rp 38.000 keluar · 🍽 Makan di luar\n💳 GoPay · ", self.last())
+        self.assertTrue(self.last().endswith("Salah? Balas *hapus*."))
 
     def test_angka_ambigu_dibaca_ribuan(self):
         self.say("makan siang 25")
         self.assertEqual(db.list_drafts()[0]["jumlah"], 25000)
-        self.assertIn("Angka 25 kubaca Rp 25.000.", self.last())
+        self.assertIn('"25" kubaca Rp 25.000', self.last())
 
     def test_kemarin_tanpa_jam(self):
         self.say("kemarin bensin 50rb")
@@ -102,7 +105,7 @@ class DrafTest(ChatBase):
         self.say("ok", quote=db.list_drafts()[1]["pesan_id"])  # kutip pesan asli "parkir 5rb"
         self.assertEqual(sorted(t["jumlah"] for t in self.txs()), [5000, 20000])
         self.say("ok", quote=a)  # draf A sudah disimpan
-        self.assertIn("sudah tidak ada", self.last())
+        self.assertIn("sudah disimpan atau dibuang", self.last())
         self.assertEqual(len(self.txs()), 2)
 
     def test_kartu_lama_tetap_menunjuk_draf_yang_sama(self):
@@ -145,7 +148,7 @@ class DrafTest(ChatBase):
         self.assertEqual(db.list_drafts()[0]["subkategori"], "Makan di luar")
         self.say("ubah 40")
         self.assertEqual(db.list_drafts()[0]["jumlah"], 40000)
-        self.assertIn("Angka 40 kubaca Rp 40.000.", self.last())
+        self.assertIn('"40" kubaca Rp 40.000', self.last())
         self.say("ubah 1,5jt")
         self.assertEqual(db.list_drafts()[0]["jumlah"], 1_500_000)
         self.say("dompet bca")
@@ -179,15 +182,15 @@ class DrafTest(ChatBase):
         self.say("ok semua")
         self.assertEqual(sorted(t["jumlah"] for t in self.txs()), [20000, 5_000_000])
         self.assertEqual(len(db.list_drafts()), 1)
-        self.assertIn("Tersimpan ✅ 2 draf", self.last())
+        self.assertIn("2 draf tersimpan", self.last())
         self.assertIn("1 draf belum lengkap", self.last())
 
     def test_daftar_draf(self):
         self.say("kopi 20rb")
         self.say("sesuatu 10rb")
         self.say("draf")
-        self.assertIn("Draf tertunda (2):", self.last())
-        self.assertIn("(belum ada kategori)", self.last())
+        self.assertIn("2 draf menunggu", self.last())
+        self.assertIn("belum ada kategori", self.last())
 
     def test_hapus_dan_urungkan(self):
         db.add_tx({"jenis": "keluar", "jumlah": 1000, "kategori": "Lainnya", "subkategori": "Umum", "tanggal": "2026-12-01"})
@@ -197,7 +200,7 @@ class DrafTest(ChatBase):
         self.say("ok")
         self.say("hapus")
         self.assertEqual([t["jumlah"] for t in self.txs()], [1000])
-        self.assertIn("Dipindahkan ke Sampah", self.last())
+        self.assertIn("Dipindah ke Sampah", self.last())
         self.say("urungkan")
         self.assertEqual(sorted(t["jumlah"] for t in self.txs()), [1000, 20000])
 
@@ -210,7 +213,7 @@ class DrafTest(ChatBase):
         self.assertIn("*Laporan Harian: ", texts[-4])
         self.assertIn("```", texts[-3])
         self.assertNotIn("/budgetbaru", texts[-2])
-        self.assertTrue(texts[-1].startswith("*Cara pakai Gufinn*"))
+        self.assertTrue(texts[-1].startswith("📒 *Cara pakai Gufinn*"))
         for text in texts:
             self.assertNotIn("—", text)
             self.assertNotIn("–", text)

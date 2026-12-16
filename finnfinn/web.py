@@ -16,7 +16,7 @@ from datetime import date
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import bot, config, db, push, receivables, report, tg, wa, wachat  # wachat memasang pengolah pesan WhatsApp
+from . import bot, config, db, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
 
 log = logging.getLogger("finnfinn.web")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -567,7 +567,8 @@ class Handler(BaseHTTPRequestHandler):
             if not _allow("uji-wa", 4):
                 return self._json(429, {"error": "Coba kirim pesan uji lagi sebentar."})
             try:
-                wa.send_text(config.WA_OWNERS[0], "Pesan uji dari Gufinn. WhatsApp siap digunakan.", wajib=True)
+                uji = teks_wa.pesan_uji(wa.pengaturan("laporan_harian"), wa.pengaturan("pengingat_tagihan"))
+                wa.send_text(config.WA_OWNERS[0], uji, wajib=True)
                 return self._json(200, {"ok": True})
             except wa.WaNonaktif:
                 return self._json(409, {"error": "Sambungkan WhatsApp untuk mengirim pesan uji."})

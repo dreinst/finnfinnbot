@@ -13,9 +13,9 @@ from datetime import datetime, timedelta
 from functools import partial
 
 from . import config, db, ocr, parse, report, stt, wa
+from . import teks_wa as tw
 
 log = logging.getLogger("finnfinn.wachat")
-BULAN = report.BULAN
 # (nama tersimpan, alias yang aman di mana pun, alias yang hanya dihitung di akhir pesan atau sesudah kata sambung
 # karena juga kata biasa: "dana darurat", "les mandiri", "jago masak"). Sengaja tanpa "gopek", "gojek", "shopee".
 DOMPET = (
@@ -62,27 +62,6 @@ FRASA = {f: k for k, v in PERINTAH.items() for f in v}
 COCOK_PERSIS = {"simpan", "simpan_semua", "batal", "hapus", "urungkan", "masuk", "keluar"}
 BOLEH_TIPO = [f for f, k in FRASA.items() if len(f) >= 4 and k not in COCOK_PERSIS]
 KOSONGKAN_DOMPET = {"kosong", "hapus", "tanpa", "-"}
-
-BANTUAN = ("*Cara pakai Gufinn* 📒\n"
-           "Kirim catatan seperti *kopi tuku 38rb gopay*, foto struk, atau pesan suara. Aku buatkan draf dulu.\n\n"
-           "*ok* simpan draf terakhir (atau draf yang kamu balas)\n"
-           "*ok semua* simpan semua draf yang lengkap\n"
-           "*ubah 40rb* ganti nominal\n"
-           "*kategori* pilih kategori, *kategori transportasi* langsung\n"
-           "*dompet bca* ganti dompet\n"
-           "*masuk* atau *keluar* balik jenisnya\n"
-           "*batal* buang draf, *draf* lihat draf tertunda\n"
-           "*hapus* pindahkan catatan terakhir ke Sampah, *urungkan* kembalikan\n"
-           "*laporan*, *minggu ini*, *bulan ini* ringkasan\n"
-           "*masuk web* tautan masuk ke Gufinn di web")
-PETUNJUK = ("Aku belum menemukan nominalnya 🙈\n"
-            "Contoh: *kopi tuku 38rb gopay*, *gaji 7,5jt*, atau kirim foto struk.\n"
-            "Balas *menu* untuk daftar perintah.")
-
-
-def rp(n):
-    return report.rp(n)
-
 
 def wib():
     return datetime.now(config.WIB)
@@ -164,37 +143,14 @@ def cari_kategori(arg, jenis):
 
 # ---------- kartu ----------
 
-def kapan(d):
-    try:
-        t = datetime.strptime(d["tanggal"], "%Y-%m-%d")
-    except ValueError:
-        return d["waktu"]
-    return f"{t.day} {BULAN[t.month - 1]}" + (f" {d['waktu'].replace(':', '.')}" if d["waktu"] else "")
+def hari_ini():
+    return wib().date()
 
 
-def ringkas(d):
-    """Satu baris: Keluar Rp 38.000 · Kopi tuku · 16 Des 10.23."""
-    jumlah = rp(d["jumlah"]) if d["jumlah"] else "nominal belum ada"
-    return " · ".join(x for x in (f"{'Masuk' if d['jenis'] == 'masuk' else 'Keluar'} {jumlah}", d["catatan"], kapan(d)) if x)
-
-
-def kartu(d, judul="Draf baru 📝", tambahan=()):
-    lines = [judul, f"{'Masuk' if d['jenis'] == 'masuk' else 'Keluar'} *{rp(d['jumlah'])}*" if d["jumlah"]
-             else f"{'Masuk' if d['jenis'] == 'masuk' else 'Keluar'} *nominal belum ada*",
-             f"{d['kategori']} › {d['subkategori']}" if d["kategori"] else "Kategori belum ketemu",
-             " · ".join(x for x in (d["dompet"], d["catatan"], kapan(d)) if x)]
-    lines += [t for t in tambahan if t]
-    lines.append("")
-    if not d["jumlah"]:
-        lines.append("Nominalnya belum ada. Balas *ubah 38rb* dengan nominal yang benar.")
-    elif not d["kategori"]:
-        lines.append("Balas *kategori* untuk memilih kategori, lalu *ok* untuk simpan. Bisa juga *batal*.")
-    else:
-        lines.append("Balas *ok* untuk simpan. Bisa juga *ubah 40rb*, *kategori*, *dompet bca*, *masuk*, atau *batal*.")
-    n = len(db.list_drafts())
-    if n > 1:
-        lines.append(f"Ada {n} draf tertunda. Balas *draf* untuk melihat semuanya.")
-    return "\n".join(lines)
+def kartu(d, judul="", baru="", tambahan=()):
+    dengar = d["bukti"][:200] if d["sumber"] == "suara" else ""
+    return tw.kartu(d, hari_ini(), judul=judul, baru=baru, peringatan=[t for t in tambahan if t], dengar=dengar,
+                    jumlah_draf=len(db.list_drafts()))
 
 
 def balas(pesan, text, draft_id=None):
@@ -228,13 +184,13 @@ def draf_dari_teks(pesan, teks, sumber="teks", tambahan=(), bukti=None):
     tambahan = list(tambahan)
     jumlah = p["jumlah"]
     if p["error"] == "range" and not p["ambiguous"]:
-        balas(pesan, f"Nominal {rp(jumlah)} kelihatannya salah ketik 🤔 Coba kirim ulang, misalnya *kopi 25rb*.")
+        balas(pesan, tw.salah_ketik(jumlah))
         return True
     if p["ambiguous"]:
         jumlah = jumlah * 1000
-        tambahan.append(f"Angka {p['jumlah']} kubaca {rp(jumlah)}.")
+        tambahan.append(tw.dibaca_ribuan(p["jumlah"], jumlah))
     if p["multiple"]:
-        tambahan.append("Ada lebih dari satu angka, aku pakai yang pertama.")
+        tambahan.append("⚠️ Ada lebih dari satu angka, aku pakai yang pertama.")
     k, s = (p["kategori"], p["subkategori"]) if p["kategori"] and _leaf_ok(p["jenis"], p["kategori"], p["subkategori"]) else ("", "")
     fields = {"jenis": p["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": p["catatan"],
               "tanggal": p["tanggal"], "waktu": t.strftime("%H:%M") if p["tanggal"] == t.date().isoformat() else "",
@@ -255,20 +211,6 @@ def lengkap(d):
     return bool(d["jumlah"]) and bool(d["kategori"]) and _leaf_ok(d["jenis"], d["kategori"], d["subkategori"])
 
 
-def total_keluar():
-    today = wib().date()
-    return (report.sums(today.isoformat(), today.isoformat())[1],
-            report.sums(today.replace(day=1).isoformat(), today.isoformat())[1])
-
-
-def tersimpan_text(tx):
-    hari, bulan = total_keluar()
-    return (f"Tersimpan ✅\n{'Masuk' if tx['jenis'] == 'masuk' else 'Keluar'} *{rp(tx['jumlah'])}* · "
-            f"{tx['kategori']} › {tx['subkategori']}\n"
-            f"Hari ini keluar {rp(hari)} · Bulan ini {rp(bulan)}\n"
-            "Salah? balas *hapus*")
-
-
 # ---------- perintah ----------
 
 def draf_aktif(pesan):
@@ -278,10 +220,10 @@ def draf_aktif(pesan):
         if d:
             return d, None
         if db.latest_draft() is None:
-            return None, "Tidak ada draf yang menunggu. Kirim catatan dulu, misalnya *kopi tuku 38rb gopay*."
-        return None, "Draf yang kamu balas sudah tidak ada (mungkin sudah disimpan atau dibuang). Balas *draf* untuk melihat yang tersisa."
+            return None, tw.TIDAK_ADA_DRAF
+        return None, tw.DRAF_KUTIPAN_HILANG
     d = db.latest_draft()
-    return (d, None) if d else (None, "Tidak ada draf yang menunggu. Kirim catatan dulu, misalnya *kopi tuku 38rb gopay*.")
+    return (d, None) if d else (None, tw.TIDAK_ADA_DRAF)
 
 
 def _pick_get():
@@ -305,16 +247,15 @@ def _pick_clear():
 
 def daftar_kategori(pesan, d, leaves, judul):
     _pick_set(d["id"], leaves)
-    lines = [judul] + [f"{n}. {c['kategori']} › {c['subkategori']}" for n, c in enumerate(leaves, 1)]
-    balas(pesan, "\n".join(lines), d["id"])
+    balas(pesan, tw.daftar_kategori(leaves, judul), d["id"])
 
 
 def pasang_kategori(pesan, d, c):
     _pick_clear()
     d = db.update_draft(d["id"], {"kategori": c["kategori"], "subkategori": c["subkategori"]})
     if not d:
-        return balas(pesan, "Draf itu sudah disimpan atau dibuang dari web.")
-    balas(pesan, kartu(d, "Kategori diganti ✏️"), d["id"])
+        return balas(pesan, tw.DRAF_HILANG_WEB)
+    balas(pesan, kartu(d, tw.judul_ganti("Kategori"), "kategori"), d["id"])
 
 
 def cmd_simpan(pesan, _arg):
@@ -322,39 +263,30 @@ def cmd_simpan(pesan, _arg):
     if err:
         return balas(pesan, err)
     if not d["jumlah"]:
-        return balas(pesan, "Nominalnya belum ada. Balas *ubah 38rb* dulu, lalu *ok*.", d["id"])
+        return balas(pesan, tw.NOMINAL_BELUM, d["id"])
     if not lengkap(d):
         return daftar_kategori(pesan, d, _leaves(d["jenis"]), "Pilih kategori dulu ya, balas nomornya:")
     tx = db.commit_draft(d["id"], _tx(d))
     if tx is None:
-        return balas(pesan, "Draf itu sudah disimpan atau dibuang dari web.")
+        return balas(pesan, tw.DRAF_HILANG_WEB)
     _pick_clear()
     log.info("draf %s disimpan jadi transaksi %s", d["id"], tx["id"])
-    balas(pesan, tersimpan_text(tx))
+    balas(pesan, tw.tersimpan(tx, hari_ini()))
 
 
 def cmd_simpan_semua(pesan, _arg):
     drafts = list(reversed(db.list_drafts()))
     if not drafts:
-        return balas(pesan, "Tidak ada draf yang menunggu.")
-    saved, sisa = [], 0
+        return balas(pesan, tw.DRAF_KOSONG)
+    saved, sisa = [], []
     for d in drafts:
         if lengkap(d) and (tx := db.commit_draft(d["id"], _tx(d))):
             saved.append(tx)
         else:
-            sisa += 1
+            sisa.append(d)
     if saved:
         _pick_clear()
-    keluar = sum(t["jumlah"] for t in saved if t["jenis"] == "keluar")
-    masuk = sum(t["jumlah"] for t in saved if t["jenis"] == "masuk")
-    hari, bulan = total_keluar()
-    lines = [f"Tersimpan ✅ {len(saved)} draf" if saved else "Belum ada draf yang lengkap untuk disimpan."]
-    if saved:
-        lines.append(" · ".join(x for x in (f"Keluar *{rp(keluar)}*" if keluar else "", f"Masuk *{rp(masuk)}*" if masuk else "") if x))
-        lines.append(f"Hari ini keluar {rp(hari)} · Bulan ini {rp(bulan)}")
-    if sisa:
-        lines.append(f"{sisa} draf belum lengkap (nominal atau kategori). Balas *draf* untuk melihat.")
-    balas(pesan, "\n".join(lines))
+    balas(pesan, tw.simpan_semua(saved, sisa, hari_ini()))
 
 
 def cmd_batal(pesan, _arg):
@@ -362,10 +294,9 @@ def cmd_batal(pesan, _arg):
     if err:
         return balas(pesan, err)
     if not db.delete_draft(d["id"]):
-        return balas(pesan, "Draf itu sudah disimpan atau dibuang dari web.")
+        return balas(pesan, tw.DRAF_HILANG_WEB)
     _pick_clear()
-    sisa = len(db.list_drafts())
-    balas(pesan, f"Draf dibuang 🗑\n{ringkas(d)}" + (f"\nMasih ada {sisa} draf tertunda." if sisa else ""))
+    balas(pesan, tw.draf_dibuang(d, len(db.list_drafts())))
 
 
 def cmd_ubah(pesan, arg):
@@ -374,12 +305,13 @@ def cmd_ubah(pesan, arg):
         return balas(pesan, err)
     amt = parse.parse_amount(arg or "")
     if not amt or (amt["error"] and not amt["ambiguous"]):
-        return balas(pesan, "Tulis nominalnya, misalnya *ubah 40rb* atau *ubah 125000*.", d["id"])
+        return balas(pesan, tw.TULIS_NOMINAL, d["id"])
     jumlah = amt["jumlah"] * 1000 if amt["ambiguous"] else amt["jumlah"]
     d = db.update_draft(d["id"], {"jumlah": jumlah})
     if not d:
-        return balas(pesan, "Draf itu sudah disimpan atau dibuang dari web.")
-    balas(pesan, kartu(d, "Nominal diganti ✏️", [f"Angka {amt['jumlah']} kubaca {rp(jumlah)}." if amt["ambiguous"] else ""]), d["id"])
+        return balas(pesan, tw.DRAF_HILANG_WEB)
+    catatan = [tw.dibaca_ribuan(amt["jumlah"], jumlah)] if amt["ambiguous"] else []
+    balas(pesan, kartu(d, tw.judul_ganti("Nominal"), "nominal", catatan), d["id"])
 
 
 def _balik(pesan, jenis):
@@ -391,8 +323,8 @@ def _balik(pesan, jenis):
         k, s = ("Lainnya", "Umum") if _leaf_ok("masuk", "Lainnya", "Umum") else ("", "")
     d = db.update_draft(d["id"], {"jenis": jenis, "kategori": k, "subkategori": s})
     if not d:
-        return balas(pesan, "Draf itu sudah disimpan atau dibuang dari web.")
-    balas(pesan, kartu(d, "Jenis diganti ✏️"), d["id"])
+        return balas(pesan, tw.DRAF_HILANG_WEB)
+    balas(pesan, kartu(d, tw.judul_ganti("Jenis"), "jenis"), d["id"])
 
 
 def cmd_masuk(pesan, _arg):
@@ -420,16 +352,16 @@ def cmd_kategori(pesan, arg):
 def pilih_nomor(pesan, n):
     pick = _pick_get()
     if not pick:
-        return balas(pesan, "Daftar kategorinya sudah lewat. Balas *kategori* untuk melihat lagi.")
+        return balas(pesan, tw.DAFTAR_KEDALUWARSA)
     d = db.get_draft(pick["draft"])
     if d is None:
         _pick_clear()
-        return balas(pesan, "Draf itu sudah tidak ada (mungkin sudah disimpan atau dibuang).")
+        return balas(pesan, tw.DRAF_HILANG)
     if not 1 <= n <= len(pick["ids"]):
-        return balas(pesan, f"Pilih nomor 1 sampai {len(pick['ids'])}.", d["id"])
+        return balas(pesan, tw.pilih_nomor(len(pick["ids"])), d["id"])
     c = next((c for c in db.categories() if c["id"] == pick["ids"][n - 1]), None)
     if c is None or c["jenis"] != d["jenis"]:
-        return balas(pesan, "Kategori itu sudah berubah. Balas *kategori* untuk melihat lagi.", d["id"])
+        return balas(pesan, tw.KATEGORI_BERUBAH, d["id"])
     pasang_kategori(pesan, d, c)
 
 
@@ -438,26 +370,19 @@ def cmd_dompet(pesan, arg):
     if err:
         return balas(pesan, err)
     if not arg:
-        return balas(pesan, "Tulis nama dompetnya, misalnya *dompet bca* atau *dompet tunai*.", d["id"])
+        return balas(pesan, tw.TULIS_DOMPET, d["id"])
     nama = "" if arg in KOSONGKAN_DOMPET else nama_dompet(arg)
     d = db.update_draft(d["id"], {"dompet": nama})
     if not d:
-        return balas(pesan, "Draf itu sudah disimpan atau dibuang dari web.")
-    balas(pesan, kartu(d, "Dompet diganti ✏️"), d["id"])
+        return balas(pesan, tw.DRAF_HILANG_WEB)
+    balas(pesan, kartu(d, tw.judul_ganti("Dompet"), "dompet"), d["id"])
 
 
 def cmd_draf(pesan, _arg):
     drafts = db.list_drafts()
     if not drafts:
-        return balas(pesan, "Tidak ada draf yang menunggu 👌")
-    lines = [f"Draf tertunda ({len(drafts)}):"]
-    for n, d in enumerate(drafts[:10], 1):
-        kurang = "" if lengkap(d) else " (belum ada nominal)" if not d["jumlah"] else " (belum ada kategori)"
-        lines.append(f"{n}. {ringkas(d)}{kurang}")
-    if len(drafts) > 10:
-        lines.append(f"…dan {len(drafts) - 10} lagi, lihat di web.")
-    lines += ["", "Balas kartu drafnya untuk mengubah, *ok* untuk yang terakhir, atau *ok semua*."]
-    balas(pesan, "\n".join(lines))
+        return balas(pesan, tw.DRAF_KOSONG)
+    balas(pesan, tw.daftar_draf(drafts, {d["id"] for d in drafts if lengkap(d)}, hari_ini()))
 
 
 def _wa_tx(deleted):
@@ -471,18 +396,18 @@ def _wa_tx(deleted):
 def cmd_hapus(pesan, _arg):
     tx = _wa_tx(False)
     if not tx:
-        return balas(pesan, "Belum ada catatan dari WhatsApp yang bisa dipindahkan ke Sampah.")
+        return balas(pesan, tw.TIDAK_ADA_HAPUS)
     db.delete_tx(tx["id"])
     log.info("transaksi %s dipindah ke Sampah dari WhatsApp", tx["id"])
-    balas(pesan, f"Dipindahkan ke Sampah 🗑\n{ringkas(tx)}\nBalas *urungkan* untuk mengembalikan.")
+    balas(pesan, tw.dipindah_ke_sampah(tx, hari_ini()))
 
 
 def cmd_urungkan(pesan, _arg):
     tx = _wa_tx(True)
     if not tx or not db.restore_tx(tx["id"]):
-        return balas(pesan, "Tidak ada catatan dari WhatsApp di Sampah yang bisa dikembalikan.")
+        return balas(pesan, tw.SAMPAH_KOSONG)
     log.info("transaksi %s dikembalikan dari Sampah lewat WhatsApp", tx["id"])
-    balas(pesan, f"Dikembalikan ✅\n{ringkas(tx)}")
+    balas(pesan, tw.dikembalikan(tx, hari_ini()))
 
 
 def cmd_laporan(pesan, _arg):
@@ -507,8 +432,7 @@ def _teks_tautan_masuk():
     token = secrets.token_urlsafe(32)
     db.save_wa_login(hashlib.sha256(token.encode()).hexdigest(), int(time.time()) + LINK_SECONDS)
     link = f"{config.GUFINN_ORIGIN}/gufinn/masuk?t={token}"
-    return (f"Tautan masuk Gufinn 🔐\n{link}\n\nBerlaku 10 menit, sekali pakai.\n"
-            "Kalau kamu tidak meminta, abaikan pesan ini.")
+    return tw.tautan_masuk(link, wib() + timedelta(seconds=LINK_SECONDS))
 
 
 def kirim_tautan_masuk(nomor):
@@ -518,12 +442,12 @@ def kirim_tautan_masuk(nomor):
 
 def cmd_link(pesan, _arg):
     if not re.fullmatch(r"[0-9a-f]{64}", config.GUFINN_ACCESS_HASH):  # tanpa ini tautannya pasti ditolak web
-        return balas(pesan, "Akses web belum disiapkan, jadi tautan masuk belum bisa dikirim.")
+        return balas(pesan, tw.AKSES_WEB_MATI)
     balas(pesan, _teks_tautan_masuk())
 
 
 def cmd_bantuan(pesan, _arg):
-    balas(pesan, BANTUAN)
+    balas(pesan, tw.BANTUAN)
 
 
 def perintah(t, pesan=None):
@@ -560,7 +484,7 @@ def petunjuk(pesan):
         log.info("pesan %s tanpa nominal, petunjuk sudah dikirim baru-baru ini", pesan["id"])
         return
     db.meta_set("wa_petunjuk_at", str(time.time()))
-    balas(pesan, PETUNJUK)
+    balas(pesan, tw.PETUNJUK)
 
 
 def on_text(pesan, teks):
@@ -585,7 +509,6 @@ def on_text(pesan, teks):
         petunjuk(pesan)
 
 
-MANUAL = "Ketik saja nominalnya, misalnya *87500 indomaret*."
 OCR_WAIT = 30  # detik menunggu kalau pembaca struk sedang dipakai
 
 
@@ -604,28 +527,28 @@ def baca_struk(data):
 def on_photo(pesan):
     """Foto struk → OCR di server → draf sumber struk. Foto tidak disimpan; keterangan foto ikut dibaca."""
     if not config.OCR_ENABLED:
-        return balas(pesan, "Baca struk sedang nonaktif. " + MANUAL)
+        return balas(pesan, tw.STRUK_MATI)
     url = (pesan.get("media") or {}).get("url")
     if not url:
-        return balas(pesan, "Fotonya belum sampai ke Gufinn. Kirim ulang sebagai foto biasa ya 📷")
+        return balas(pesan, tw.FOTO_BELUM_SAMPAI)
     try:
         data = wa.download_media(url)
     except ValueError:
-        return balas(pesan, "Fotonya terlalu besar (maks 5 MB). Kirim sebagai foto biasa ya 📷")
+        return balas(pesan, tw.FOTO_BESAR)
     except wa.WahaError as e:
         log.warning("foto %s tidak bisa diambil: %s", pesan["id"], e)
-        return balas(pesan, "Fotonya tidak bisa kuambil. Kirim ulang ya 📷")
+        return balas(pesan, tw.FOTO_GAGAL)
     try:
         lines = baca_struk(data)
     except ocr.Busy:
-        return balas(pesan, "Sedang membaca struk lain. Kirim ulang fotonya sebentar lagi ya ⏳")
+        return balas(pesan, tw.STRUK_SIBUK)
     except TimeoutError:
-        return balas(pesan, "Struknya kelamaan dibaca (lebih dari 30 detik). Coba foto yang lebih kecil dan jelas. " + MANUAL)
+        return balas(pesan, tw.STRUK_LAMA)
     except ValueError:
-        return balas(pesan, "Itu bukan gambar yang bisa kubaca. Kirim sebagai foto biasa ya 📷")
+        return balas(pesan, tw.BUKAN_GAMBAR)
     except RuntimeError as e:
         log.warning("OCR foto %s gagal: %s", pesan["id"], type(e).__name__)
-        return balas(pesan, "Maaf, struknya kurang jelas 🙏 Foto tegak lurus dengan cahaya terang, atau " + MANUAL[0].lower() + MANUAL[1:])
+        return balas(pesan, tw.STRUK_KABUR)
     finally:
         del data
     return partial(_draf_foto, pesan, lines)
@@ -646,13 +569,13 @@ def _draf_foto(pesan, lines):
     if not k and rest:
         k, s = tebak_kategori(rest, r["jenis"])
     if not jumlah:
-        tambahan.append("Total belum terbaca dari struk.")
+        tambahan.append(tw.STRUK_TANPA_TOTAL)
     elif r["confidence"] == "low" and r["jumlah"]:
-        tambahan.append("Totalnya kurang yakin, cek lagi ya.")
+        tambahan.append(tw.STRUK_KURANG_YAKIN)
     fields = {"jenis": r["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": catatan[:80],
               "tanggal": r["tanggal"], "dompet": dompet,
               "waktu": r["waktu"] or (t.strftime("%H:%M") if r["tanggal"] == t.date().isoformat() else "")}
-    buat_draf(pesan, fields, "struk", pesan.get("teks") or "", ["Dari foto struk 🧾"] + tambahan)
+    buat_draf(pesan, fields, "struk", pesan.get("teks") or "", tambahan)
 
 
 def ubah_suara(data):
@@ -668,45 +591,43 @@ def ubah_suara(data):
 
 def on_voice(pesan):
     """Pesan suara → teks di server → diperlakukan seperti teks dengan sumber suara. Audio tidak disimpan."""
-    ketik = "Ketik saja, misalnya *kopi 20rb gopay*."
     if not config.WA_STT:
-        return balas(pesan, "Pesan suara sedang tidak dibaca. " + ketik)
+        return balas(pesan, tw.SUARA_MATI)
     if pesan.get("detik", 0) > stt.MAX_SECONDS:
-        return balas(pesan, "Pesan suaranya lebih dari 2 menit. Kirim yang lebih singkat, atau " + ketik[0].lower() + ketik[1:])
+        return balas(pesan, tw.SUARA_PANJANG)
     url = (pesan.get("media") or {}).get("url")
     if not url:
-        return balas(pesan, "Pesan suaranya belum sampai ke Gufinn. Kirim ulang ya 🎙")
+        return balas(pesan, tw.SUARA_BELUM_SAMPAI)
     try:
         data = wa.download_media(url)
     except ValueError:
-        return balas(pesan, "Pesan suaranya terlalu besar. " + ketik)
+        return balas(pesan, tw.SUARA_BESAR)
     except wa.WahaError as e:
         log.warning("suara %s tidak bisa diambil: %s", pesan["id"], e)
-        return balas(pesan, "Pesan suaranya tidak bisa kuambil. Kirim ulang ya 🎙")
+        return balas(pesan, tw.SUARA_GAGAL_AMBIL)
     try:
         hasil = ubah_suara(data)
     except stt.Busy:
-        return balas(pesan, "Sedang mendengarkan pesan suara lain. Kirim ulang sebentar lagi ya ⏳")
+        return balas(pesan, tw.SUARA_SIBUK)
     except TimeoutError:
-        return balas(pesan, "Pesan suaranya kelamaan diproses. " + ketik)
+        return balas(pesan, tw.SUARA_LAMA)
     except ValueError as e:
-        return balas(pesan, ("Pesan suaranya lebih dari 2 menit. " if "2 menit" in str(e) else "Suaranya tidak bisa kubaca. ") + ketik)
+        return balas(pesan, tw.SUARA_LEBIH_2_MENIT if "2 menit" in str(e) else tw.SUARA_RUSAK)
     except RuntimeError as e:
         log.warning("transkripsi %s gagal: %s", pesan["id"], type(e).__name__)
-        return balas(pesan, "Suaranya belum bisa kubaca. " + ketik)
+        return balas(pesan, tw.SUARA_BELUM_TERBACA)
     finally:
         del data
     teks = " ".join((hasil.get("teks") or "").split())
     log.info("pesan suara %s ditranskripsi (%s detik audio)", pesan["id"], hasil.get("detik"))
     if not teks:
-        return balas(pesan, "Suaranya tidak terdengar jelas 🙉 Coba ulangi di tempat yang lebih tenang, atau " + ketik[0].lower() + ketik[1:])
-    dengar = f"🎙 Aku dengar: \"{teks[:200]}\""
-    return partial(_draf_suara, pesan, teks, dengar)
+        return balas(pesan, tw.SUARA_HENING)
+    return partial(_draf_suara, pesan, teks)
 
 
-def _draf_suara(pesan, teks, dengar):
-    if not draf_dari_teks(pesan, stt.angka_dari_kata(teks), "suara", [dengar], bukti=teks):
-        balas(pesan, dengar + "\nTapi belum ada nominalnya. Ulangi dengan nominal, misalnya \"kopi dua puluh ribu pakai gopay\".")
+def _draf_suara(pesan, teks):
+    if not draf_dari_teks(pesan, stt.angka_dari_kata(teks), "suara", bukti=teks):
+        balas(pesan, tw.suara_tanpa_nominal(teks[:200]))
 
 
 def handle(pesan):
