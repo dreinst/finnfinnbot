@@ -115,3 +115,31 @@ class KategoriAngkaTest(SuaraBase):
                           ("30 8 ribu kopi", "Makan di luar")):
             self.say(teks)
             self.assertEqual(db.latest_draft()["subkategori"], sub, teks)
+
+
+PANJANG = ("Oke jadi tadi siang aku beli kopi di Tuku yang dekat kantor itu harganya tiga puluh delapan ribu terus "
+           "bayarnya pakai GoPay ya, sekalian tadi juga ketemu teman lama terus ngobrol lumayan lama sampai sore "
+           "jadi lupa nyatet, padahal tadi sudah niat mau langsung catat begitu selesai bayar di kasir karena takut "
+           "lupa seperti kemarin waktu beli bensin di jalan pulang dari rumah teman")
+
+
+class CatatanSuaraTest(SuaraBase):
+    def test_transkrip_panjang(self):
+        self.voice(PANJANG)
+        d, kartu = db.latest_draft(), self.last()
+        self.assertEqual(d["bukti"], PANJANG)
+        self.assertLessEqual(len(d["catatan"]), 60)
+        self.assertTrue(d["catatan"].startswith("Siang aku beli kopi"), d["catatan"])
+        self.assertTrue(d["catatan"].endswith("…"))
+        self.assertIn(d["catatan"][:-1].split()[-1], PANJANG.split())  # tidak terpotong di tengah kata
+        self.assertIn('🎧 _"…dekat kantor itu harganya tiga puluh delapan ribu terus bayarnya pakai…"_', kartu)
+        self.assertLessEqual(len(kartu), 400)
+        self.assertEqual(kartu.count("harganya tiga puluh"), 1)
+
+    def test_catatan_teks_dipotong_di_batas_kata_dan_tanpa_sambungan(self):
+        self.say("makan " + "enak " * 30 + "50rb")
+        catatan = db.latest_draft()["catatan"]
+        self.assertLessEqual(len(catatan), 80)
+        self.assertTrue(catatan.endswith("enak…"), catatan)
+        self.say("kopi 20rb bayar")
+        self.assertEqual(db.latest_draft()["catatan"], "Kopi")

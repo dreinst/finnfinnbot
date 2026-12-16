@@ -38,6 +38,27 @@ MASUK_MAP = [(re.compile(r"\b(?:%s)" % p, re.I), k, "Umum") for p, k in (
 )]
 
 
+SAMBUNG_AKHIR = re.compile(r"(?:[\s,.;:]*\b(?:pakai|pake|via|lewat|bayar)\b[\s,.;:]*)+$", re.I)
+
+
+def potong(teks, n):
+    """Potong di batas kata, tambah … kalau terpotong. Hasilnya tidak lebih dari n karakter."""
+    s = " ".join(str(teks or "").split())
+    if len(s) <= n:
+        return s
+    kepala = s[:n].rsplit(" ", 1)[0] if " " in s[:n] else s[:n - 1]
+    return kepala.rstrip(" ,.;:-") + "…"
+
+
+def rapikan_catatan(teks, n=80):
+    """Catatan tanpa kata sambung yang tertinggal di akhir, paling panjang n karakter, huruf pertama besar."""
+    s = SAMBUNG_AKHIR.sub("", " ".join(teks.split())).strip(" +-–—,.:;|")
+    s = potong(s, n)
+    if s.endswith("…"):
+        s = SAMBUNG_AKHIR.sub("", s[:-1]).rstrip(" ,.;:-") + "…"
+    return s[:1].upper() + s[1:]
+
+
 def _value(num, dec, suf):
     n = int(re.sub(r"\D", "", num))
     mult = MULT.get((suf or "").lower(), 1)
@@ -128,9 +149,8 @@ def parse_text(text, today):
         segmen = _blank(s, cuts)[awal:b]
     rest = _blank(s, cuts)
     kategori, sub = _cocok_kategori(segmen, jenis) or guess_kategori(rest, jenis)
-    catatan = " ".join(rest.split()).strip(" +-–—,.:;|")[:80].rstrip()
     return {"jumlah": amt["jumlah"], "ambiguous": amt["ambiguous"], "multiple": amt["multiple"], "error": amt["error"],
-            "catatan": catatan[:1].upper() + catatan[1:], "jenis": jenis, "tanggal": tanggal.isoformat(),
+            "catatan": rapikan_catatan(rest), "jenis": jenis, "tanggal": tanggal.isoformat(),
             "kategori": kategori, "subkategori": sub}
 
 

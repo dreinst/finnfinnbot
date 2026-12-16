@@ -39,6 +39,9 @@ SAMBUNG = r"((?:pakai|pake|via|lewat|dari|bayar|bayar pakai|bayar pake)\s+)?"
 HINT_EVERY = 600  # petunjuk untuk teks tanpa nominal paling sering sekali per 10 menit
 PICK_TTL = 1800  # daftar kategori bernomor berlaku 30 menit
 BUKTI_MAX = 300
+BUKTI_SUARA_MAX = 2000  # transkrip utuh (suara paling lama 2 menit), terlihat di web
+CATATAN_SUARA = 60
+ISIAN = re.compile(r"^\s*(?:(?:oke|ok|jadi|eh|ehm|em|tadi|terus|halo|gufinn)\b[\s,.!;:]*)+", re.I)  # pembuka ucapan
 
 PERINTAH = {
     "simpan": ("ok", "oke", "okay", "okey", "oce", "simpan", "ya", "iya", "yes", "y", "sip", "siap"),
@@ -148,7 +151,7 @@ def hari_ini():
 
 
 def kartu(d, judul="", baru="", tambahan=()):
-    dengar = d["bukti"][:200] if d["sumber"] == "suara" else ""
+    dengar = tw.kutipan(d["bukti"]) if d["sumber"] == "suara" else ""
     if baru:  # kartu sesudah diubah: cek ulang terhadap riwayat. Nominal ketikan sendiri tidak dianggap dari suara.
         cek = {**d, "sumber": "teks"} if baru == "nominal" else d
         tambahan = [*tambahan, *tw.peringatan_nominal(cek, hari_ini(), transkrip=d["bukti"])]
@@ -170,7 +173,7 @@ def _kirim_balasan(nomor, reply_id, text, draft_id=None):
 
 def buat_draf(pesan, fields, sumber, bukti, tambahan=()):
     t = pesan["waktu"]
-    d = db.add_draft({**fields, "sumber": sumber, "asal": "whatsapp", "bukti": (bukti or "")[:BUKTI_MAX],
+    d = db.add_draft({**fields, "sumber": sumber, "asal": "whatsapp", "bukti": (bukti or "")[:BUKTI_SUARA_MAX if sumber == "suara" else BUKTI_MAX],
                       "pesan_id": pesan["id"], "dikirim_at": t.isoformat(timespec="seconds")})
     log.info("draf %s dibuat dari pesan %s (%s)", d["id"], pesan["id"], sumber)
     balas(pesan, kartu(d, tambahan=tambahan), d["id"])
@@ -181,9 +184,13 @@ def draf_dari_teks(pesan, teks, sumber="teks", tambahan=(), bukti=None):
     """Teks → draf. → False kalau tidak ada nominal (pemanggil yang memutuskan balasannya)."""
     t = pesan["waktu"]
     dompet, rest = cari_dompet(teks)
+    if sumber == "suara":
+        rest = ISIAN.sub("", rest)
     p = parse.parse_text(rest, t.date())
     if p["error"] == "kosong":
         return False
+    if sumber == "suara":
+        p["catatan"] = parse.rapikan_catatan(p["catatan"], CATATAN_SUARA)
     tambahan = list(tambahan)
     jumlah = p["jumlah"]
     if p["error"] == "range" and not p["ambiguous"]:
@@ -575,7 +582,7 @@ def _draf_foto(pesan, lines):
         tambahan.append(tw.STRUK_TANPA_TOTAL)
     elif r["confidence"] == "low" and r["jumlah"]:
         tambahan.append(tw.STRUK_KURANG_YAKIN)
-    fields = {"jenis": r["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": catatan[:80],
+    fields = {"jenis": r["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": parse.potong(catatan, 80),
               "tanggal": r["tanggal"], "dompet": dompet,
               "waktu": r["waktu"] or (t.strftime("%H:%M") if r["tanggal"] == t.date().isoformat() else "")}
     tambahan += tw.peringatan_nominal({**fields, "sumber": "struk"}, hari_ini())
@@ -631,7 +638,7 @@ def on_voice(pesan):
 
 def _draf_suara(pesan, teks):
     if not draf_dari_teks(pesan, stt.angka_dari_kata(teks), "suara", bukti=teks):
-        balas(pesan, tw.suara_tanpa_nominal(teks[:200]))
+        balas(pesan, tw.suara_tanpa_nominal(tw.kutipan(teks)))
 
 
 def handle(pesan):

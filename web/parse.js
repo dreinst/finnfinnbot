@@ -93,6 +93,23 @@ function mkDateHint(d, m, y, today) {
   return dt.getTime() <= today.getTime() + DAY ? dt : today;
 }
 
+const SAMBUNG_AKHIR = /(?:[\s,.;:]*\b(?:pakai|pake|via|lewat|bayar)\b[\s,.;:]*)+$/i;
+
+function potong(teks, n) {
+  const s = teks.trim().split(/\s+/).join(' ');
+  if (s.length <= n) return s;
+  const depan = s.slice(0, n);
+  const kepala = depan.includes(' ') ? depan.slice(0, depan.lastIndexOf(' ')) : s.slice(0, n - 1);
+  return kepala.replace(/[ ,.;:\-]+$/, '') + '…';
+}
+
+export function rapikanCatatan(teks, n = 80) {
+  const trimRx = /^[ +\-–—,.:;|]+|[ +\-–—,.:;|]+$/g;
+  let s = potong(teks.trim().split(/\s+/).join(' ').replace(SAMBUNG_AKHIR, '').replace(trimRx, ''), n);
+  if (s.endsWith('…')) s = s.slice(0, -1).replace(SAMBUNG_AKHIR, '').replace(/[ ,.;:\-]+$/, '') + '…';
+  return s.slice(0, 1).toUpperCase() + s.slice(1);
+}
+
 export function parseText(text, todayIso) {
   const today = fromIso(todayIso);
   const s = text.trim().split(/\s+/).join(' ');
@@ -124,10 +141,8 @@ export function parseText(text, todayIso) {
   }
   rest = blank(s, cuts);
   const [kategori, sub] = cocokKategori(segmen, jenis) || guessKategori(rest, jenis);
-  const trimRx = /^[ +\-–—,.:;|]+|[ +\-–—,.:;|]+$/g;
-  const catatan = rest.trim().split(/\s+/).join(' ').replace(trimRx, '').slice(0, 80).replace(/\s+$/, '');
   return { jumlah: amt.jumlah, ambiguous: amt.ambiguous, multiple: amt.multiple, error: amt.error,
-    catatan: catatan.slice(0, 1).toUpperCase() + catatan.slice(1), jenis, tanggal: iso(tanggal),
+    catatan: rapikanCatatan(rest), jenis, tanggal: iso(tanggal),
     kategori, subkategori: sub };
 }
 

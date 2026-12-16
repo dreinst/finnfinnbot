@@ -8,7 +8,7 @@ import re
 import statistics
 from datetime import date, timedelta
 
-from . import db, parse, report
+from . import db, parse, report, stt
 
 BULAN = report.BULAN
 BULAN_FULL = report.BULAN_FULL
@@ -23,13 +23,28 @@ def bersih(s):
     return str(s or "").replace("—", "-").replace("–", "-")
 
 
-def potong(teks, n):
-    """Potong di batas kata, tambah … kalau terpotong. Hasilnya tidak lebih dari n karakter."""
-    s = " ".join(str(teks or "").split())
-    if len(s) <= n:
+potong = parse.potong
+
+
+def kutipan(transkrip):
+    """Potongan transkrip di sekitar angka pertama, supaya angka yang terdengar bisa dicek tanpa membaca semuanya."""
+    s = " ".join(transkrip.split())
+    if len(s) <= 70:
         return s
-    kepala = s[:n].rsplit(" ", 1)[0] if " " in s[:n] else s[:n - 1]
-    return kepala.rstrip(" ,.;:-") + "…"
+    kata = s.split(" ")
+
+    def angka(w):
+        return w.strip(".,!?").lower() in stt.KATA or any(c.isdigit() for c in w)
+
+    mulai = next((i for i, w in enumerate(kata) if angka(w)), None)
+    if mulai is None:
+        return potong(s, 70)
+    akhir = mulai
+    while akhir + 1 < len(kata) and angka(kata[akhir + 1]):
+        akhir += 1
+    a, b = max(0, mulai - 4), akhir + 4
+    isi = " ".join(kata[a:b]).rstrip(" ,.;:")
+    return ("…" if a else "") + isi + ("…" if b < len(kata) else "")
 
 
 def hari_tanggal(d, hari_ini):
