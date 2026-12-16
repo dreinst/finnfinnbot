@@ -1,3 +1,6 @@
 rapidocr==3.9.2
 onnxruntime==1.29.0
 pywebpush==2.5.0
+faster-whisper==1.2.1
+# Faster-whisper 1.2.1 memakai argumen metadata_errors yang sudah dibuang di PyAV 19.
+av==16.1.0

@@ -1,3 +1,4 @@
+import collections
 import hashlib
 import hmac
 import ipaddress
@@ -15,7 +16,7 @@ from datetime import date
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import bot, config, db, push, receivables, report, tg
+from . import bot, config, db, push, receivables, report, tg, wa, wachat  # wachat memasang pengolah pesan WhatsApp
 
 log = logging.getLogger("finnfinn.web")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -52,7 +53,9 @@ TIME_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 HOST_RE = re.compile(r"(localhost|127\.0\.0\.1)(:\d+)?")
 
 _buckets = {}  # key → (tokens, last monotonic)
+_windows = {}  # key → deque waktu permintaan (batas per jendela, misalnya 3 per 15 menit)
 _lock = threading.Lock()
+WA_LINK_REPLY = "Kalau nomor itu terdaftar, tautan masuk sudah dikirim lewat WhatsApp."
 
 
 def validate_init_data(init_data, bot_token):
@@ -97,12 +100,28 @@ def _allow(key, per_min):
         return tokens >= 1
 
 
+def _window(key, limit, seconds):
+    """Paling banyak `limit` permintaan per `seconds` detik untuk satu kunci → False kalau sudah penuh."""
+    now = time.monotonic()
+    with _lock:
+        if len(_windows) > 10000:
+            for k in [k for k, q in _windows.items() if not q or now - q[-1] > seconds]:
+                del _windows[k]
+        q = _windows.setdefault(key, collections.deque())
+        while q and now - q[0] >= seconds:
+            q.popleft()
+        if len(q) >= limit:
+            return False
+        q.append(now)
+        return True
+
+
 def _tx_error(tx, leaves):
     """→ Indonesian message for the first invalid field of a full Tx dict, else None."""
     if tx.get("jenis") not in ("masuk", "keluar"):
         return "jenis harus masuk atau keluar"
     if type(tx.get("jumlah")) is not int or not 1 <= tx["jumlah"] <= 100_000_000_000:
-        return "jumlah harus 1 – 100.000.000.000"
+        return "jumlah harus antara 1 dan 100.000.000.000"
     if not isinstance(tx.get("catatan", ""), str) or len(tx.get("catatan", "")) > 80:
         return "catatan maks 80 karakter"
     wallet = tx.get("dompet", "")
@@ -142,11 +161,18 @@ def _cat_error(items):
     return None
 
 
+class ServerWeb(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
     def log_request(self, *_):
         pass
+
+    def log_message(self, *_):
+        pass  # galat bawaan http.server bisa mengutip baris permintaan, padahal /gufinn/masuk?t= memuat token
 
     def finish(self):
         super().finish()
@@ -226,8 +252,7 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.new(config.GUFINN_ACCESS_HASH.encode(), token.encode(), hashlib.sha256).hexdigest()
 
     def _same_origin(self):
-        origin = self.headers.get("Origin", "")
-        return bool(origin) and origin == config.GUFINN_ORIGIN
+        return bool(config.GUFINN_ORIGIN) and self.headers.get_all("Origin", []) == [config.GUFINN_ORIGIN]
 
     def _web_session(self, path):
         if self.command != "POST":
@@ -256,6 +281,54 @@ class Handler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(32)
         db.save_web_session(self._session_hash(token), int(time.time()) + WEB_SESSION_SECONDS)
         self._json(200, {"ok": True}, cookie=f"{WEB_COOKIE}={token}; Max-Age={WEB_SESSION_SECONDS}; {flags}")
+
+    def _client_ip(self):
+        return (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[-1].strip()
+
+    def _start_session(self):
+        token = secrets.token_urlsafe(32)
+        db.save_web_session(self._session_hash(token), int(time.time()) + WEB_SESSION_SECONDS)
+        return f"{WEB_COOKIE}={token}; Max-Age={WEB_SESSION_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict"
+
+    def _wa_login(self, path):
+        """Masuk lewat WhatsApp. wa-link selalu menjawab sama apa pun nomornya; hanya nomor pemilik yang dikirimi.
+        wa-login memakai token sekali (dari tombol di halaman tautan, bukan dari GET tautannya)."""
+        if self.command != "POST":
+            return self._json(404, {"error": "tidak ditemukan"})
+        if not self._same_origin() or self.headers.get_content_type() != "application/json":
+            return self._json(403, {"error": "Permintaan harus berasal dari Gufinn."})
+        if not re.fullmatch(r"[0-9a-f]{64}", config.GUFINN_ACCESS_HASH):
+            return self._json(503, {"error": "Akses web belum disiapkan."})
+        ip = self._client_ip()
+        if path == "/api/web/wa-link":
+            if not wa.active():
+                return self._json(503, {"error": "Masuk lewat WhatsApp belum tersedia. Pakai kunci akses."})
+            if not _window(("wa-link-ip", ip), 3, 900):
+                return self._json(429, {"error": "Terlalu banyak permintaan. Coba lagi dalam 15 menit."})
+            body = self._body()
+            if body is None:
+                return
+            raw = body.get("nomor") if isinstance(body, dict) else None
+            nomor = config.nomor_wa(raw) if isinstance(raw, str) and len(raw) <= 40 else ""
+            if not nomor:
+                return self._json(400, {"error": "Tulis nomor WhatsApp yang benar, misalnya 0812 3456 7890."})
+            if not _window(("wa-link-no", nomor), 3, 900):
+                return self._json(429, {"error": "Terlalu banyak permintaan. Coba lagi dalam 15 menit."})
+            if nomor in config.WA_OWNERS:  # thread terpisah menjaga waktu jawaban tetap seragam
+                wa.enqueue_job(lambda: wachat.kirim_tautan_masuk(nomor), "tautan masuk web")
+            log.info("permintaan tautan masuk lewat WhatsApp")
+            return self._json(200, {"ok": True, "pesan": WA_LINK_REPLY})
+        if not _window(("wa-login-ip", ip), 10, 900):
+            return self._json(429, {"error": "Terlalu banyak percobaan. Coba lagi dalam 15 menit."})
+        body = self._body()
+        if body is None:
+            return
+        token = body.get("t") if isinstance(body, dict) else None
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token) or \
+                not db.use_wa_login(hashlib.sha256(token.encode()).hexdigest()):
+            return self._json(401, {"error": "Tautan masuk sudah dipakai atau kedaluwarsa. Minta tautan baru."})
+        log.info("masuk web lewat tautan WhatsApp")
+        return self._json(200, {"ok": True}, cookie=self._start_session())
 
     def _user(self):
         """Authenticated Telegram user dict, or None after the 401/429 response was sent."""
@@ -300,9 +373,38 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return {} if body is None else body
 
+    def _wa_webhook(self):
+        """Webhook WAHA: cek HMAC sha512, simpan ke kotak masuk, lalu jawab."""
+        if self.command != "POST" or not wa.configured():
+            return self._json(404, {"error": "tidak ditemukan"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > wa.BODY_MAX:
+            return self._json(413, {"error": "terlalu besar"})
+        raw = self.rfile.read(n)
+        algoritma = self.headers.get("X-Webhook-Hmac-Algorithm", "sha512")
+        tanda = self.headers.get_all("X-Webhook-Hmac", [])
+        if algoritma.lower() != "sha512" or len(tanda) != 1 or not wa.verify(raw, tanda[0]):
+            return self._json(401, {"error": "tanda tangan salah"})
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            return self._json(400, {"error": "JSON tidak valid"})
+        if not isinstance(ev, dict):
+            return self._json(400, {"error": "JSON tidak valid"})
+        if not wa.enqueue_event(ev):
+            return self._json(503, {"error": "kotak masuk tidak tersedia"})
+        return self._json(200, {"ok": True})
+
     def _api(self, method, path, query):
+        if path == "/api/wa/webhook":
+            return self._wa_webhook()
         if path in ("/api/web/login", "/api/web/logout"):
             return self._web_session(path)
+        if path in ("/api/web/wa-link", "/api/web/wa-login"):
+            return self._wa_login(path)
         u = self._user()
         if u is None:
             return
@@ -323,6 +425,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "tidak ada foto"}) if u.get("web_owner") else self._avatar(u["id"])
         if not owner:
             return self._json(403, {"error": "khusus owner"})
+        if path in ("/api/drafts", "/api/wa") or path.startswith(("/api/drafts/", "/api/wa/")):
+            if not u.get("web_owner"):
+                return self._json(403, {"error": "Masuk lewat Gufinn untuk melanjutkan."})
+            if path == "/api/drafts" or path.startswith("/api/drafts/"):
+                return self._draft_api(method, path)
+            return self._wa_panel_api(method, path)
         if path.startswith("/api/push/"):
             if not u.get("web_owner") and not config.DEV_NO_AUTH:
                 return self._json(403, {"error": "Masuk lewat Gufinn untuk mengatur notifikasi."})
@@ -365,12 +473,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": err})
             body["dompet"] = body.get("dompet", "").strip()
             body["sumber"] = "struk" if body.get("sumber") == "struk" else "app"
+            body["asal"] = ""
             saved = db.add_tx(body)
             if u.get("web_owner"):
-                try:
-                    push.enqueue("income" if body["jenis"] == "masuk" else "expense")
-                except sqlite3.Error:
-                    log.exception("Antrean push transaksi gagal")
+                self._tx_push(saved)
             return self._json(201, saved)
         if path.startswith("/api/tx/") and method in ("PUT", "DELETE"):
             try:
@@ -411,6 +517,80 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "kategori ganda"})
             return self._json(200, db.categories())
         self._json(404, {"error": "tidak ditemukan"})
+
+    def _draft_api(self, method, path):
+        if method == "GET" and path == "/api/drafts":
+            fields = db.DRAFT_COLS + ("id", "asal", "dikirim_at")
+            return self._json(200, [{k: d[k] for k in fields} for d in db.list_drafts()])
+        missing = {"error": "Draf sudah tidak tersedia."}
+        if method == "DELETE" and (match := re.fullmatch(r"/api/drafts/([0-9]{1,18})", path)):
+            if db.delete_draft(int(match[1])):
+                return self._json(200, {"ok": True})
+            return self._json(404, missing)
+        match = re.fullmatch(r"/api/drafts/([0-9]{1,18})/simpan", path)
+        if method != "POST" or not match:
+            return self._json(404, {"error": "tidak ditemukan"})
+        body = self._body()
+        if body is None:
+            return
+        if not isinstance(body, dict) or any(not isinstance(body.get(k), str) for k in ("kategori", "subkategori")):
+            return self._json(400, {"error": "Pilih kategori yang valid."})
+        leaves = {(c["jenis"], c["kategori"], c["subkategori"]) for c in db.categories()}
+        if err := _tx_error(body, leaves):
+            return self._json(400, {"error": err})
+        draft_id = int(match[1])
+        draft = db.get_draft(draft_id)
+        if not draft:
+            return self._json(404, missing)
+        tx = {k: body[k] for k in db.TX_COLS if k in body and k != "sumber"}
+        tx.update(dompet=tx.get("dompet", "").strip(), asal=draft["asal"],
+                  sumber="struk" if draft["sumber"] == "struk" else "teks")
+        saved = db.commit_draft(draft_id, tx)
+        if not saved:
+            return self._json(404, missing)
+        self._tx_push(saved)
+        return self._json(201, saved)
+
+    def _wa_panel_api(self, method, path):
+        if method == "GET" and path == "/api/wa":
+            return self._json(200, wa.panel())
+        if method != "POST" or path not in ("/api/wa/pengaturan", "/api/wa/uji"):
+            return self._json(404, {"error": "tidak ditemukan"})
+        if not wa.configured():
+            return self._json(503, {"error": "WhatsApp belum dikonfigurasi."})
+        body = self._body()
+        if body is None:
+            return
+        if path == "/api/wa/uji":
+            if not wa.active():
+                return self._json(409, {"error": "Sambungkan WhatsApp untuk mengirim pesan uji."})
+            if not _allow("uji-wa", 4):
+                return self._json(429, {"error": "Coba kirim pesan uji lagi sebentar."})
+            try:
+                wa.send_text(config.WA_OWNERS[0], "Pesan uji dari Gufinn. WhatsApp siap digunakan.", wajib=True)
+                return self._json(200, {"ok": True})
+            except wa.WaNonaktif:
+                return self._json(409, {"error": "Sambungkan WhatsApp untuk mengirim pesan uji."})
+            except wa.WahaError as e:
+                log.warning("pesan uji WhatsApp gagal: %s", type(e).__name__)
+            return self._json(502, {"error": "Pesan uji belum terkirim."})
+        if not isinstance(body, dict) or len(body) != 1:
+            return self._json(400, {"error": "Pilih satu pengaturan WhatsApp."})
+        key, value = next(iter(body.items()))
+        if key not in (*wa.PENGATURAN, "aktif") or type(value) is not bool:
+            return self._json(400, {"error": "Pengaturan WhatsApp tidak valid."})
+        if key == "aktif":
+            db.meta_set("wa_putus", "0" if value else "1")
+        else:
+            db.meta_set("wa_" + key, "1" if value else "0")
+        return self._json(200, {"ok": True})
+
+    @staticmethod
+    def _tx_push(tx):
+        try:
+            push.enqueue("income" if tx["jenis"] == "masuk" else "expense")
+        except sqlite3.Error:
+            log.exception("Antrean push transaksi gagal")
 
     def _receivable_write(self, row_id=None):
         body = self._body()
@@ -476,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
             if time.time() >= config.GUFINN_TEST_UNTIL:
                 return self._json(404, {"error": "Akses testing telah ditutup."})
             self._static("gufinn.html")
-        elif path in ("/gufinn", "/gufinn/"):
+        elif path in ("/gufinn", "/gufinn/", "/gufinn/masuk"):  # /gufinn/masuk?t= tidak memakai token saat dibuka
             self._static("gufinn.html")
         elif path == "/gufinn-sw.js":
             self._static("gufinn-sw.js")
@@ -490,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(stop):
     """Blocking HTTP server on config.PORT until stop is set."""
-    srv = ThreadingHTTPServer(("0.0.0.0", config.PORT), Handler)
+    srv = ServerWeb(("0.0.0.0", config.PORT), Handler)
     srv.daemon_threads = True
     threading.Thread(target=lambda: (stop.wait(), srv.shutdown()), daemon=True).start()
     log.info("http on :%d", config.PORT)

@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from . import config, db
+from . import config, db, wa
 
 log = logging.getLogger("finnfinn.push")
 PAYLOADS = {
@@ -91,17 +91,31 @@ def enqueue(kind):
 
 
 def tick(now):
+    ingat_wa = wa.active() and wa.pengaturan("pengingat_tagihan")
+    if not enabled() and not ingat_wa:
+        return
     con = db.connect()
-    devices = list(con.execute("SELECT * FROM push_devices ORDER BY created_at LIMIT 20"))
-    if not devices:
+    devices = list(con.execute("SELECT * FROM push_devices ORDER BY created_at LIMIT 20")) if enabled() else []
+    if not devices and not ingat_wa:
         return
     today = now.date().isoformat()
     if now.hour >= 9 and con.execute(
         "SELECT 1 FROM receivables r WHERE r.due_date=? AND r.amount > "
         "(SELECT COALESCE(SUM(amount),0) FROM receivable_payments WHERE receivable_id=r.id)",
         (today,),
-    ).fetchone() and db.claim("push_piutang", today):
-        enqueue("due")
+    ).fetchone():
+        if devices and db.claim("push_piutang", today):
+            enqueue("due")
+        if ingat_wa and db.claim("wa_piutang", today):
+            title, body, path = PAYLOADS["due"]
+            try:
+                wa.send_owners(f"*{title}*\n{body}\n{config.GUFINN_ORIGIN}{path}")
+            except wa.WahaBelumTerkirim:
+                db.unclaim("wa_piutang", today)
+            except wa.WahaError:
+                pass  # Tahan klaim jika pesan mungkin sudah terkirim.
+    if not devices:
+        return
     con.execute("DELETE FROM push_pending WHERE created_at < datetime('now','-1 day')")
     for _ in range(10):
         event = con.execute(
@@ -118,8 +132,7 @@ def loop(stop):
     try:
         while not stop.is_set():
             try:
-                if enabled():
-                    tick(datetime.now(config.WIB))
+                tick(datetime.now(config.WIB))
             except Exception:
                 log.exception("Pemrosesan push gagal")
             stop.wait(15)

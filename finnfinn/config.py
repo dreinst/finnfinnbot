@@ -20,3 +20,22 @@ GUFINN_PUSH_PUBLIC_KEY = os.environ.get("GUFINN_PUSH_PUBLIC_KEY", "")
 GUFINN_PUSH_PRIVATE_KEY = os.environ.get("GUFINN_PUSH_PRIVATE_KEY", "")
 GUFINN_OWNER_NAME = os.environ.get("GUFINN_OWNER_NAME", "Pemilik")
 WIB = ZoneInfo("Asia/Jakarta")
+
+
+def nomor_wa(s):
+    """Nomor WhatsApp apa pun bentuknya (08…, +62…, 62…, 8…) jadi digit berawalan 62; '' kalau tidak masuk akal."""
+    d = "".join(c for c in str(s or "") if c.isdigit())
+    if d.startswith("0"):
+        d = "62" + d[1:]
+    elif d.startswith("8"):
+        d = "62" + d
+    return d if 9 <= len(d) <= 15 else ""
+
+
+# WhatsApp lewat WAHA. Jalur ini hanya hidup kalau URL, kunci API, kunci HMAC, dan nomor pemilik terisi semua.
+WAHA_URL = os.environ.get("WAHA_URL", "").rstrip("/")
+WAHA_API_KEY = os.environ.get("WAHA_API_KEY", "")
+WAHA_SESSION = os.environ.get("WAHA_SESSION", "") or "gufinn"
+WA_HMAC = os.environ.get("WA_HMAC", "")
+WA_OWNERS = [n for n in (nomor_wa(x) for x in os.environ.get("WA_OWNERS", "").split(",")) if n]
+WA_STT = os.environ.get("WA_STT", "on").lower() not in ("off", "0", "false", "no")

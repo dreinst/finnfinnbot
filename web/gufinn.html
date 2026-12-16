@@ -16,14 +16,37 @@
 <body>
   <main id="login" class="login shell">
     <a href="/gufinn" class="wordmark">gufinn<span>.</span></a>
-    <h1>Uangmu, rapi dalam satu tempat.</h1>
-    <p class="muted">Masuk untuk membuka catatan keuanganmu.</p>
-    <form id="login-form" class="card grid">
-      <label>Kunci akses <input autofocus name="key" type="password" autocomplete="current-password" required maxlength="128"></label>
-      <button class="primary" type="submit">Masuk</button>
-      <p class="message" id="login-error" role="status" hidden></p>
+    <h1>Uangmu, rapi dalam satu chat.</h1>
+    <p class="muted">Masuk lewat WhatsApp. Gufinn mengirim tautan masuk ke nomormu.</p>
+    <form id="wa-form" class="card grid">
+      <label>Nomor WhatsApp <input name="nomor" type="tel" inputmode="tel" autocomplete="tel" placeholder="0812 3456 7890" required maxlength="40"></label>
+      <button class="primary" type="submit">Kirim tautan masuk</button>
+      <p class="message" id="wa-status" role="status" hidden></p>
     </form>
-    <p class="connection"><span></span> WhatsApp belum terhubung</p>
+    <ul class="assurances">
+      <li>Disimpan di server Gufinn milikmu.</li>
+      <li>Hanya nomormu yang bisa membuka.</li>
+      <li>Dicadangkan otomatis tiap hari.</li>
+    </ul>
+    <details class="key-login">
+      <summary>Masuk dengan kunci akses</summary>
+      <form id="login-form" class="card grid">
+        <label>Kunci akses <input name="key" type="password" autocomplete="current-password" required maxlength="128"></label>
+        <button class="secondary" type="submit">Masuk</button>
+        <p class="message" id="login-error" role="status" hidden></p>
+      </form>
+    </details>
+  </main>
+
+  <main id="magic" class="login shell" hidden>
+    <a href="/gufinn" class="wordmark">gufinn<span>.</span></a>
+    <h1>Masuk ke Gufinn</h1>
+    <p class="muted">Tekan tombol di bawah untuk masuk di perangkat ini. Tautan dari WhatsApp berlaku 10 menit dan hanya bisa dipakai sekali.</p>
+    <div class="card grid magic-card">
+      <button class="primary" id="magic-go" type="button">Masuk ke Gufinn</button>
+      <p class="message" id="magic-error" role="status" hidden></p>
+      <a class="quiet" id="magic-back" href="/gufinn" hidden>Minta tautan baru</a>
+    </div>
   </main>
 
   <div id="app" class="shell" hidden>

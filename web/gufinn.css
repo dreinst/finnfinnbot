@@ -36,7 +36,14 @@ a { color: inherit; text-decoration: none; }
 .wordmark { font-weight: 700; font-size: 26px; letter-spacing: -.06em; }
 .wordmark span { color: var(--lime); }
 .login h1 { margin: 28px 0 12px; text-wrap: balance; }
-.login form { margin: 24px 0 16px; }
+.login form, .magic-card { margin: 24px 0 16px; }
+.message.ok { color: var(--income); }
+.assurances { display: grid; gap: 10px; margin: 0 0 24px; padding: 0; list-style: none; color: var(--muted); font-size: 14px; }
+.assurances li { display: flex; gap: 10px; align-items: baseline; }
+.assurances li::before { content: "✓"; flex: 0 0 auto; color: var(--income); font-weight: 600; }
+.key-login summary { display: flex; align-items: center; min-height: 44px; color: var(--muted); font-size: 14px; font-weight: 600; cursor: pointer; }
+.key-login form { margin-top: 8px; }
+.magic-card .quiet { justify-self: center; display: inline-flex; align-items: center; }
 .muted, small { color: var(--muted); }
 small { font-size: 13px; }
 .income { color: var(--income); }
@@ -166,7 +173,31 @@ input, select {
   line-height: 1;
 }
 .connection { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
-.connection span { width: 8px; height: 8px; border-radius: 50%; background: var(--check); }
+.connection span { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.connection[data-connected="true"] span { background: var(--lime); }
+.wa-card { width: 100%; color: var(--text); text-align: left; }
+.wa-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; cursor: pointer; }
+.wa-toggle input {
+  appearance: none;
+  width: 46px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  border: 1px solid var(--muted);
+  border-radius: 999px;
+  background: radial-gradient(circle 9px, var(--muted) 94%, transparent) left 3px center / 18px 18px no-repeat var(--raised);
+  cursor: pointer;
+}
+.wa-toggle input:checked {
+  border-color: var(--lime);
+  background: radial-gradient(circle 9px, var(--base) 94%, transparent) right 3px center / 18px 18px no-repeat var(--lime);
+}
+.wa-toggle input:focus-visible { outline: 2px solid var(--lime); outline-offset: 3px; }
+@media (forced-colors: active) {
+  .wa-toggle input { appearance: auto; width: 26px; }
+}
 .check { background: var(--check-bg); color: var(--check); padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 dialog {
   width: min(100% - 24px, 520px);

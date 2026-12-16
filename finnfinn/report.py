@@ -1,11 +1,12 @@
 import calendar
 import logging
 import os
+import threading
 import time
 from datetime import date, datetime, time as dtime, timedelta
 from html import escape
 
-from . import config, db, tg
+from . import config, db, tg, wa
 
 log = logging.getLogger("finnfinn.report")
 last_tick = time.monotonic()  # refreshed every ticker pass; the watchdog in __main__ restarts the process once it is > 300 s old
@@ -24,6 +25,7 @@ IKON = {"Makanan & Minuman": "🍽", "Transportasi": "🚗", "Tagihan": "🧾", 
         "Pendidikan": "📚", "Rumah Tangga": "🏠", "Gaji": "💼", "Bonus": "🎁", "Investasi": "📈"}
 REMINDER = "🌙 Sudah catat pengeluaran hari ini? Yuk, 1 menit saja sebelum tidur 😌"
 _alert_at = None
+_alert_lock = threading.Lock()
 
 
 def esc(s):
@@ -49,20 +51,30 @@ def ikon(kategori):
     return IKON.get(kategori, "•")
 
 
-def alert(text):
-    """DM the first owner, at most once per 10 min (shared by the poll loop, the ticker and the watchdog)."""
+def alert(text, *, teks_wa=None):
+    """Kirim ke pemilik pertama, paling sering sekali per 10 menit."""
     global _alert_at
-    if not config.TELEGRAM_ENABLED or not config.FIRST_OWNER or (_alert_at and time.monotonic() - _alert_at < 600):
-        return
-    _alert_at = time.monotonic()
     try:
-        tg.tg_send(config.FIRST_OWNER, text)
+        lewat_wa = wa.active()
+        if not lewat_wa and not (config.TELEGRAM_ENABLED and config.FIRST_OWNER):
+            return
+        with _alert_lock:
+            now = time.monotonic()
+            if _alert_at is not None and now - _alert_at < 600:
+                return
+            _alert_at = now
+        if lewat_wa:
+            wa.send_text(config.WA_OWNERS[0], wa.html_ke_wa(teks_wa or text), wajib=True)
+        else:
+            tg.tg_send(config.FIRST_OWNER, text)
     except Exception as e:
-        log.error("DM peringatan gagal: %s", e)
+        log.error("kirim peringatan gagal: %s", type(e).__name__)
 
 
 def alert_error(e):
-    alert(f"⚠️ Finn Finn error: {type(e).__name__}: {str(e)[:120]}")
+    if not isinstance(e, wa.WahaError):
+        alert(f"⚠️ Finn Finn error: {type(e).__name__}: {str(e)[:120]}",
+              teks_wa=f"⚠️ Gufinn mengalami gangguan ({type(e).__name__}).")
 
 
 def terminal(e):
@@ -70,8 +82,10 @@ def terminal(e):
     return isinstance(e, RuntimeError) and str(e).startswith(("Bad Request", "Forbidden", "HTTP 400", "HTTP 403"))
 
 
-def send_owners(text):
-    """Each owner gets one send; raises only when every owner failed, so a retry never re-sends to the others."""
+def send_owners(text, *, lewat_wa):
+    """Kirim laporan lewat kanal yang dipilih saat pekerjaan dijadwalkan."""
+    if lewat_wa:
+        return wa.send_owners(wa.html_ke_wa(text))
     errs = []
     for uid in sorted(config.OWNER_IDS):
         try:
@@ -230,6 +244,7 @@ def backup(day=None):
     """Snapshot to <DB dir>/backups/finnfinn-YYYYMMDD.db, keep the newest 14, truncate the WAL; → path."""
     day = day or datetime.now(config.WIB).date()
     db.clean_trash()
+    db.clean_claims()
     bdir = os.path.join(os.path.dirname(config.DB_PATH) or ".", "backups")
     dest = db.snapshot(os.path.join(bdir, f"finnfinn-{day:%Y%m%d}.db"))
     for f in sorted(f for f in os.listdir(bdir) if f.startswith("finnfinn-"))[:-14]:
@@ -249,40 +264,69 @@ def _remind(tg_id):
         db.guest_delete(tg_id)  # blocked / deactivated / never started: drop the id entirely
 
 
-def _bulanan(year, month):
-    send_owners(build_bulanan(year, month))
-    if config.BACKUP_TO_TELEGRAM:
+def _bulanan(year, month, lewat_wa):
+    send_owners(build_bulanan(year, month), lewat_wa=lewat_wa)
+    if not lewat_wa and config.BACKUP_TO_TELEGRAM:
         path = backup()
         for uid in sorted(config.OWNER_IDS):
             tg.tg_send_document(uid, path, f"🗄️ Backup Finn Finn — {BULAN_FULL[month - 1]} {year} (simpan di Saved Messages)")
 
 
-def _windowed(d, tz):
+def _windowed(d, tz, lewat_wa):
     """Owner reports whose period ends on the WIB date d → [(kind, period_key, fn, fires_at)]."""
     at = lambda h, m: datetime.combine(d, dtime(h, m), tz)
     jobs = []
     if d.weekday() == 6:
-        jobs.append(("mingguan", "%d-W%02d" % d.isocalendar()[:2], lambda: send_owners(build_mingguan(d - timedelta(6))), at(23, 5)))
+        jobs.append(("mingguan", "%d-W%02d" % d.isocalendar()[:2],
+                     lambda: send_owners(build_mingguan(d - timedelta(6)), lewat_wa=lewat_wa), at(23, 5)))
     if (d + timedelta(1)).month != d.month:
-        jobs.append(("bulanan", d.strftime("%Y-%m"), lambda: _bulanan(d.year, d.month), at(23, 10)))
+        jobs.append(("bulanan", d.strftime("%Y-%m"), lambda: _bulanan(d.year, d.month, lewat_wa), at(23, 10)))
     if (d.month, d.day) == (1, 1):
-        jobs.append(("tahunan", str(d.year - 1), lambda: send_owners(build_tahunan(d.year - 1)), at(8, 0)))
+        jobs.append(("tahunan", str(d.year - 1), lambda: send_owners(build_tahunan(d.year - 1), lewat_wa=lewat_wa), at(8, 0)))
     return jobs
 
 
 def due(now):
     """→ [(kind, period_key, fn)] due at the WIB datetime `now`, including catch-up windows."""
     today, hhmm, jobs = now.date(), now.strftime("%H:%M"), []
-    if config.TELEGRAM_ENABLED and hhmm >= HARIAN_AT:
-        if config.OWNER_IDS:
-            jobs.append(("harian", today.isoformat(), lambda: send_owners(build_harian(today))))
-        jobs += [("pengingat", f"{today}:{g}", lambda g=g: _remind(g)) for g in db.guests_to_remind()]
+    lewat_wa = wa.active()
+    mulai = _awal_laporan_wa(now) if lewat_wa else None
+    laporan = lewat_wa or (config.TELEGRAM_ENABLED and bool(config.OWNER_IDS))
+    if hhmm >= HARIAN_AT:
+        if laporan and (not lewat_wa or wa.pengaturan("laporan_harian")) and (
+                mulai is None or mulai <= datetime.combine(today, dtime.fromisoformat(HARIAN_AT), now.tzinfo)):
+            jobs.append(("harian", today.isoformat(), lambda: _harian(today, lewat_wa)))
+        if config.TELEGRAM_ENABLED:
+            jobs += [("pengingat", f"{today}:{g}", lambda g=g: _remind(g)) for g in db.guests_to_remind()]
     if hhmm >= "23:30":
         jobs.append(("backup", today.isoformat(), lambda: backup(today)))
-    if config.TELEGRAM_ENABLED and config.OWNER_IDS:
+    if laporan:
         for n in range(4):
-            jobs += [(k, key, fn) for k, key, fn, at in _windowed(today - timedelta(n), now.tzinfo) if at <= now < at + WINDOW]
+            jobs += [(k, key, fn) for k, key, fn, at in _windowed(today - timedelta(n), now.tzinfo, lewat_wa)
+                     if at <= now < at + WINDOW and (mulai is None or mulai <= at)]
     return jobs
+
+
+def _awal_laporan_wa(now):
+    """Pada aktivasi pertama tanpa riwayat laporan, mulai dari jadwal menit ini."""
+    key = "wa_laporan_mulai"
+    mulai = db.meta_get(key)
+    if mulai:
+        return datetime.fromisoformat(mulai)
+    con = db.connect()
+    con.execute(
+        "INSERT OR IGNORE INTO meta (k, v) SELECT ?, ? WHERE NOT EXISTS "
+        "(SELECT 1 FROM sent_reports WHERE kind IN ('harian','mingguan','bulanan','tahunan'))",
+        (key, now.replace(second=0, microsecond=0).isoformat()),
+    )
+    mulai = db.meta_get(key)
+    return datetime.fromisoformat(mulai) if mulai else None
+
+
+def _harian(today, lewat_wa):
+    if lewat_wa and not wa.pengaturan("laporan_harian"):
+        raise wa.WaNonaktif("Laporan harian WhatsApp dimatikan.")
+    send_owners(build_harian(today), lewat_wa=lewat_wa)
 
 
 def tick(now):
@@ -293,10 +337,14 @@ def tick(now):
             try:
                 fn()
                 log.info("%s %s selesai", kind, key)
+            except wa.WahaBelumTerkirim:
+                db.unclaim(kind, key)
+            except wa.WahaError:
+                pass  # Status kiriman tidak pasti. Tahan klaim agar laporan tidak terkirim dua kali.
             except Exception as e:
                 if not terminal(e):
                     db.unclaim(kind, key)
-                log.exception("%s %s gagal", kind, key)
+                log.error("%s %s gagal: %s", kind, key, type(e).__name__)
                 alert_error(e)
         last_tick = time.monotonic()  # many small jobs in one pass must not trip the watchdog
 

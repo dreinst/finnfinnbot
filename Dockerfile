@@ -1,9 +1,14 @@
 FROM python:3.12-slim-trixie
-ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 OMP_NUM_THREADS=1 PORT=8080 DB_PATH=/data/finnfinn.db
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 OMP_NUM_THREADS=1 PORT=8080 DB_PATH=/data/finnfinn.db \
+    HF_HOME=/opt/hf HF_HUB_DISABLE_TELEMETRY=1
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0t64 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt && python -c "from rapidocr import RapidOCR; RapidOCR()"
+COPY requirements.txt constraints.txt .
+# Model OCR dan model suara (faster-whisper base, int8) dimuat sekali saat build, supaya server tidak mengunduh apa pun.
+RUN pip install -r requirements.txt -c constraints.txt && python -c "from rapidocr import RapidOCR; RapidOCR()" \
+ && python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')" \
+ && chmod -R a+rX /opt/hf
+ENV HF_HUB_OFFLINE=1
 COPY finnfinn/ finnfinn/
 COPY web/ web/
 RUN useradd -r -u 10001 finn && mkdir -p /data && chown finn:finn /data

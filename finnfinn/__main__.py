@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 
-from . import bot, config, db, push, report, web
+from . import bot, config, db, push, report, wa, web
 
 log = logging.getLogger("finnfinn")
 
@@ -17,7 +17,7 @@ def main():
         sys.exit(1)
     if config.DEV_NO_AUTH:
         log.warning("WARNING: DEV_NO_AUTH=1 — auth disabled for local peers; never run this on a public host")
-    if not config.OWNER_IDS:
+    if config.TELEGRAM_ENABLED and not config.OWNER_IDS:
         log.warning("WARNING: OWNER_IDS kosong — instance ini mode tamu saja (guest-only)")
     db.init(config.DB_PATH)
     stop = threading.Event()
@@ -28,7 +28,10 @@ def main():
         jobs.append(("bot", bot.poll_forever))
     else:
         bot.poll_status = "mati"
-        log.info("Telegram dimatikan, hanya web yang berjalan")
+        log.info("Telegram dimatikan")
+    if wa.configured():
+        log.info("WhatsApp dikonfigurasi")
+        wa.start_inbox()
     threads = [threading.Thread(target=t, args=(stop,), daemon=True, name=n) for n, t in jobs]
     for t in threads:
         t.start()

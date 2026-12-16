@@ -12,7 +12,7 @@ const formatter = new Intl.NumberFormat('id-ID');
 const dateFormatter = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const jakarta = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' });
 const tabs = ['beranda', 'arus-kas', 'dompet', 'laporan', 'piutang'];
-const state = { user: null, view: '', month: '', period: 'a-month', cats: [], wallets: [], index: new Map(), draw: 0 };
+const state = { user: null, view: '', month: '', period: 'a-month', cats: [], wallets: [], drafts: [], index: new Map(), draw: 0 };
 let receiptUrl = '', draft = null, pending = false, toastTimer;
 
 function esc(value) {
@@ -28,9 +28,15 @@ const localDate = () => {
 const demo = /^\/gufinn-test\/?$/.test(location.pathname);
 const store = demo ? new DemoStore(localDate()) : new ServerStore();
 const api = demo ? store.api.bind(store) : serverApi;
+const magic = !demo && location.pathname === '/gufinn/masuk';
+const magicToken = magic ? new URLSearchParams(location.search).get('t') || '' : '';
 if (demo) {
   $('login').hidden = true;
   $('demo-banner').hidden = false;
+}
+if (magic) {
+  $('login').hidden = true;
+  $('magic').hidden = false;
 }
 const humanDate = (date) => dateFormatter.format(new Date(date + 'T00:00:00Z'));
 const monthLabel = (month) => new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })
@@ -58,6 +64,7 @@ function fail(error) {
     state.draw++;
     if (dialog.open) dialog.close();
     $('app').hidden = true;
+    $('magic').hidden = true;
     $('login').hidden = false;
     return notify('Sesi berakhir. Masuk kembali untuk melanjutkan.');
   }
@@ -118,10 +125,12 @@ function home(rows, forecast) {
   return `<div class="stack">
     ${heading('Halo, ' + esc(state.user.nama || 'Pemilik'), monthLabel(state.month))}
     <section class="hero card grid"><h2>Selisih bulan ini</h2><p class="amount">${diff < 0 ? '−' : ''}${rp(diff)}</p>${amounts(t)}</section>
+    ${state.drafts.length ? `<button class="card spread wa-card" type="button" data-wa-drafts>
+      <strong>${state.drafts.length} draf perlu dicek, dari WhatsApp</strong><span aria-hidden="true">›</span></button>` : ''}
     ${forecastCard(forecast, true)}
     <div class="spread"><h2>Transaksi terbaru</h2><a class="quiet" href="#arus-kas">Lihat semua</a></div>
     ${items(rows.slice(0, 5))}
-    <section class="card spread"><p class="connection"><span></span> WhatsApp belum terhubung</p>
+    <section class="card spread"><p>WhatsApp</p>
       <button type="button" class="quiet" data-whatsapp>Detail</button></section>
   </div>`;
 }
@@ -281,12 +290,18 @@ async function render() {
     const year = state.month.slice(0, 4);
     const start = yearly ? year + '-01-01' : state.month + '-01';
     const end = yearly ? year + '-12-31' : monthEnd(state.month);
-    const data = await store.list(showForecast ? forecastHistoryStart(today) : start, end);
+    const [data, drafts] = await Promise.all([
+      store.list(showForecast ? forecastHistoryStart(today) : start, end),
+      view === 'beranda' && !demo ? api('GET', '/api/drafts') : []
+    ]);
     const rows = showForecast ? data.filter((tx) => tx.tanggal >= start) : data;
     const forecast = showForecast ? monthForecast(data, today, end) : null;
     if (current !== state.draw) return;
     state.index = new Map(rows.map((tx) => [String(tx.id), tx]));
-    if (view === 'beranda') slot.innerHTML = home(rows, forecast);
+    if (view === 'beranda') {
+      state.drafts = drafts;
+      slot.innerHTML = home(rows, forecast);
+    }
     if (view === 'laporan') slot.innerHTML = report(rows, forecast, showForecast);
     if (view === 'arus-kas') {
       slot.innerHTML = `<div class="stack">${heading('Arus Kas')}<div class="grid">${monthInput()}
@@ -321,9 +336,10 @@ function syncWallets() {
   }));
 }
 function editDraft() {
-  const { tx, old } = draft;
+  const { tx, old, waId, proof } = draft;
   syncWallets();
-  open(old ? 'Ubah transaksi' : 'Ketik jumlah', `<form id="entry" class="grid">
+  open(old ? 'Ubah transaksi' : waId ? 'Ubah draf' : 'Ketik jumlah', `<form id="entry" class="grid">
+    ${waId ? `<p class="muted">${esc(proof.label)}</p>` : ''}
     <div class="actions"><label>Jenis<select name="jenis"><option value="keluar">Pengeluaran</option><option value="masuk">Pemasukan</option></select></label>
       <label>Nominal<input inputmode="numeric" name="jumlah" placeholder="Rp 0" value="${tx.jumlah ? formatter.format(tx.jumlah) : ''}" required></label></div>
     <label>Catatan<input name="catatan" maxlength="80" placeholder="Contoh: Kopi Tuku" value="${esc(tx.catatan)}"></label>
@@ -365,11 +381,42 @@ function editDraft() {
   form.onsubmit = (e) => { e.preventDefault(); if (readEntry()) review(); };
   if (old) $('remove').onclick = () => confirmDelete();
 }
-function newDraft(tx = {}, proof = null, old = null) {
-  draft = { tx: { jenis: 'keluar', jumlah: null, tanggal: localDate(), waktu: '', catatan: '', dompet: '', sumber: 'app', ...tx }, proof, old };
+function newDraft(tx = {}, proof = null, old = null, waId = null) {
+  draft = { tx: { jenis: 'keluar', jumlah: null, tanggal: localDate(), waktu: '', catatan: '', dompet: '', sumber: 'app', ...tx }, proof, old, waId };
+}
+function jamPesan(row) {
+  return row.dikirim_at.slice(11, 16).replace(':', '.');
+}
+async function drafWhatsApp(terbaru = false) {
+  if (pending) return;
+  open('Draf WhatsApp', '<p class="muted" role="status">Memuat draf…</p>');
+  const loading = content.firstElementChild;
+  try {
+    const rows = await api('GET', '/api/drafts');
+    if (!dialog.open || content.firstElementChild !== loading) return;
+    const check = (row) => {
+      newDraft(row, { label: `Bukti dari WhatsApp, dikirim ${jamPesan(row)}`, text: row.bukti }, null, row.id);
+      review();
+    };
+    if (rows.length === 1 || (terbaru && rows.length)) return check(rows[0]);
+    content.innerHTML = rows.length ? `<div class="card grid">${rows.map((row, i) =>
+      `<button class="row-button spread" type="button" data-draft-index="${i}"><span class="compact">
+        <strong>${esc(row.catatan || row.subkategori || 'Draf WhatsApp')}</strong>
+        <small>${esc([row.dompet, jamPesan(row)].filter(Boolean).join(' · '))}</small></span>
+        <span class="value">${row.jumlah ? rp(row.jumlah) : 'Isi nominal'}</span></button>`).join('')}</div>`
+      : '<p class="card muted">Tidak ada draf yang perlu dicek.</p>';
+    for (const button of content.querySelectorAll('[data-draft-index]')) {
+      button.onclick = () => check(rows[button.dataset.draftIndex]);
+    }
+    if (!rows.length) render();
+  } catch (error) {
+    if (content.firstElementChild === loading) loading.textContent = 'Draf belum dapat dimuat.';
+    fail(error);
+  }
 }
 function catat() {
   if (pending) return;
+  const latest = state.drafts[0];
   open('Catat', `<div class="grid"><form id="quick-entry" class="card grid">
     <label>Tulis transaksi<input name="entry" placeholder="Contoh: kopi tuku 38rb gopay" maxlength="160" required></label>
     <button type="submit" class="primary">Buat draf</button></form>
@@ -377,7 +424,10 @@ function catat() {
       <button class="secondary" type="button" id="scan">Foto struk</button></div>
     <input id="receipt-file" type="file" accept="image/*" hidden>
     <p id="scan-status" class="muted" role="status" hidden></p>
-    <p class="connection"><span></span> WhatsApp belum terhubung</p>
+    <button type="button" class="card wa-card compact" data-whatsapp><strong>Lebih cepat lewat WhatsApp</strong>
+      <small>Kirim teks, foto struk, atau pesan suara.</small></button>
+    ${latest ? `<button type="button" class="secondary" data-wa-drafts="terbaru">Draf terbaru dari WhatsApp${esc(
+      [latest.dompet, jamPesan(latest)].filter(Boolean).map((part) => ', ' + part).join(''))}</button>` : ''}
   </div>`);
   $('manual').onclick = () => { newDraft(); editDraft(); };
   $('quick-entry').onsubmit = (e) => {
@@ -423,36 +473,37 @@ function catat() {
   };
 }
 function review() {
-  const { tx, proof } = draft;
+  const { tx, proof, waId } = draft;
   open('Cek draf', `<div class="grid">
     <section class="card grid"><small>${tx.jenis === 'masuk' ? 'Pemasukan' : 'Pengeluaran'}</small>
-      <p class="amount">${rp(tx.jumlah)}</p><h3>${esc(tx.catatan || tx.subkategori)}</h3>
+      <p class="amount">${tx.jumlah ? rp(tx.jumlah) : 'Isi nominal'}</p><h3>${esc(tx.catatan || tx.subkategori || 'Draf transaksi')}</h3>
       <small>${esc([humanDate(tx.tanggal), tx.waktu].filter(Boolean).join(', '))}</small></section>
-    ${proof ? `<section class="card grid"><h3>${proof.receipt ? 'Bukti dari foto struk' : 'Catatan dari web'}</h3>
+    ${proof ? `<section class="card grid"><h3>${esc(proof.label || (proof.receipt ? 'Bukti dari foto struk' : 'Catatan dari web'))}</h3>
       ${proof.receipt && receiptUrl ? `<details><summary>Lihat foto struk</summary><img class="receipt" alt="Foto struk yang kamu pilih" src="${esc(receiptUrl)}"></details>` : ''}
       ${proof.text ? `<p class="proof">${esc(proof.text)}</p>` : ''}</section>` : ''}
     <div class="spread"><h2>Kategori dan dompet</h2><span class="check">Cek lagi</span></div>
     <section class="card grid">
-      <div class="spread"><span class="muted">Kategori</span><strong>${esc(tx.kategori)}</strong></div>
+      <div class="spread"><span class="muted">Kategori</span><strong>${esc(tx.kategori || 'Belum dipilih')}</strong></div>
       <small>${esc(tx.subkategori)}</small>
       <div class="spread"><span class="muted">Dompet</span><strong>${esc(tx.dompet || 'Belum dipilih')}</strong></div>
     </section>
-    <button id="save" class="primary" type="button">Simpan</button>
+    <button id="save" class="primary" type="button" ${tx.jumlah && categoryId(tx) ? '' : 'disabled'}>Simpan</button>
     <div class="actions"><button id="edit" class="secondary" type="button">Ubah</button>
       <button id="discard" class="danger-button" type="button">Buang draf</button></div>
     <small>Catatan baru berubah setelah kamu menekan Simpan.</small></div>`);
   $('edit').onclick = editDraft;
-  $('discard').onclick = close;
+  $('discard').onclick = waId ? buangDrafWhatsApp : close;
   $('save').onclick = saveDraft;
 }
 async function saveDraft() {
   if (pending) return;
-  const { tx, old } = draft;
+  const { tx, old, waId } = draft;
   pending = true;
   const button = $('save');
   button.disabled = true;
   try {
-    const saved = old ? await store.update(old.id, tx) : await store.add(tx);
+    const saved = waId ? await api('POST', `/api/drafts/${waId}/simpan`, tx)
+      : old ? await store.update(old.id, tx) : await store.add(tx);
     open('Tersimpan', `<div class="grid"><section class="hero card grid"><p class="amount">${signed(net(saved))}</p>
       <p>${esc(saved.catatan || saved.subkategori)}</p></section>
       <button class="primary" id="finish" type="button">Kembali ke ${state.view === 'beranda' ? 'Beranda' : 'daftar'}</button>
@@ -474,6 +525,31 @@ async function saveDraft() {
     api('GET', '/api/wallets').then((data) => { state.wallets = data; }).catch(() => {});
     render();
   } catch (error) {
+    if (waId && error.status === 404) {
+      dialog.close();
+      render();
+    }
+    fail(error);
+  } finally {
+    pending = false;
+    button.disabled = false;
+  }
+}
+async function buangDrafWhatsApp() {
+  if (pending) return;
+  pending = true;
+  const button = $('discard');
+  button.disabled = true;
+  try {
+    await api('DELETE', `/api/drafts/${draft.waId}`);
+    dialog.close();
+    notify('Draf dibuang.');
+    render();
+  } catch (error) {
+    if (error.status === 404) {
+      dialog.close();
+      render();
+    }
     fail(error);
   } finally {
     pending = false;
@@ -499,8 +575,60 @@ function confirmDelete() {
     finally { pending = false; e.target.disabled = false; }
   };
 }
-function whatsapp() {
-  open('WhatsApp', '<div class="card grid"><p class="connection"><span></span> Belum terhubung</p><p class="muted">Nomor Gufinn belum ditambahkan. Kamu bisa masuk, mencatat, dan melihat laporan langsung di web.</p></div>');
+async function whatsapp() {
+  if (pending) return;
+  open('WhatsApp', '<p class="muted" role="status">Memuat koneksi…</p>');
+  const loading = content.firstElementChild;
+  try {
+    const data = demo ? { tersedia: false } : await api('GET', '/api/wa');
+    if (!dialog.open || content.firstElementChild !== loading) return;
+    const connected = data.aktif && data.status === 'WORKING';
+    const status = connected ? 'Terhubung' : !data.tersedia ? 'Belum terhubung' : !data.aktif ? 'Dijeda'
+      : data.status === 'TIDAK_TERJANGKAU' ? 'Sesi WAHA tidak terjangkau' : 'Sesi WAHA belum siap';
+    content.innerHTML = `<div class="grid"><section class="card grid">
+      <p class="connection" data-connected="${connected}"><span aria-hidden="true"></span> ${status}</p>
+      <div class="spread"><h3>Nomor Gufinn</h3><strong>${esc(data.nomor || 'Belum tersedia')}</strong></div>
+      ${data.tersedia ? `<label class="wa-toggle"><span>Laporan harian 23.00 WIB</span>
+        <input type="checkbox" role="switch" name="laporan_harian" ${data.laporan_harian ? 'checked' : ''}></label>
+      <label class="wa-toggle"><span>Pengingat tagihan</span>
+        <input type="checkbox" role="switch" name="pengingat_tagihan" ${data.pengingat_tagihan ? 'checked' : ''}></label>` : ''}
+      </section>
+      ${data.tersedia ? `<button id="wa-test" type="button" class="secondary" ${connected ? '' : 'disabled'}>Kirim pesan uji</button>
+      <button id="wa-active" type="button" class="${data.aktif ? 'danger-button' : 'primary'}">${data.aktif ? 'Putuskan' : 'Sambungkan lagi'}</button>` : ''}
+      <details class="card grid"><summary>Contoh percakapan</summary>
+        <p>Kamu · kopi tuku 38rb gopay</p>
+        <p>Gufinn · Draf baru. Keluar Rp 38.000 dari GoPay. Balas <strong>ok</strong> untuk simpan.</p>
+        <p>Gufinn · Laporan harian 14 Des. Keluar Rp 215.000.</p>
+      </details>
+      <p class="muted">WAHA bukan jalur resmi WhatsApp, jadi nomor bisa diblokir.</p></div>`;
+    if (!data.tersedia) return;
+    const change = async (button, path, values, message, refresh = false) => {
+      if (pending) return;
+      pending = true;
+      for (const control of content.querySelectorAll('button, input')) control.disabled = true;
+      try {
+        await api('POST', path, values);
+        notify(message);
+      } catch (error) {
+        if (button.type === 'checkbox') button.checked = !button.checked;
+        fail(error);
+        refresh = false;
+      } finally {
+        pending = false;
+        for (const control of content.querySelectorAll('button, input')) control.disabled = control.id === 'wa-test' && !connected;
+      }
+      if (refresh && dialog.open) whatsapp();
+    };
+    for (const input of content.querySelectorAll('input[role=switch]')) {
+      input.onchange = () => change(input, '/api/wa/pengaturan', { [input.name]: input.checked }, 'Pengaturan disimpan.');
+    }
+    $('wa-test').onclick = (e) => change(e.currentTarget, '/api/wa/uji', {}, 'Pesan uji terkirim.');
+    $('wa-active').onclick = (e) => change(e.currentTarget, '/api/wa/pengaturan', { aktif: !data.aktif },
+      data.aktif ? 'WhatsApp dijeda.' : 'WhatsApp diaktifkan lagi.', true);
+  } catch (error) {
+    if (content.firstElementChild === loading) loading.textContent = 'Koneksi WhatsApp belum dapat dimuat.';
+    fail(error);
+  }
 }
 async function trash() {
   open('Sampah', '<p class="muted" role="status">Memuat…</p>');
@@ -516,6 +644,8 @@ function privacy() {
   open('Privasi dan data', `<div class="grid"><section class="card grid">
     <div class="compact"><h3>Catatan</h3><p class="muted">${demo ? 'Mode tes memakai data contoh di peramban ini.' : 'Disimpan di server Gufinn milikmu.'}</p></div>
     <div class="compact"><h3>Foto struk</h3><p class="muted">Dibaca di perangkatmu. Gufinn menyimpan catatannya saja.</p></div>
+    ${demo ? '' : `<div class="compact"><h3>Pesan dan foto WhatsApp</h3><p class="muted">Tetap ada di chatmu. Gufinn menyimpan teks bukti selama draf masih ada dan membaca foto tanpa menyimpan salinannya.</p></div>
+    <div class="compact"><h3>Suara WhatsApp</h3><p class="muted">Diubah jadi teks di server.</p></div>`}
     ${demo ? '' : '<div class="compact"><h3>Cadangan</h3><p class="muted">Dicadangkan setiap hari. Server menyimpan 14 cadangan terbaru.</p></div>'}
     <div class="compact"><h3>Statistik penggunaan</h3><p class="muted">Mati.</p></div>
     </section><button type="button" class="secondary" data-whatsapp>Koneksi WhatsApp</button>
@@ -545,7 +675,9 @@ async function enter() {
   if (state.user.mode !== 'owner') throw new Error('Akses web khusus pemilik.');
   [state.cats, state.wallets] = await Promise.all([store.categories(), api('GET', '/api/wallets')]);
   state.month = localDate().slice(0, 7);
+  if (magic) history.replaceState(null, '', '/gufinn');  // token tidak tertinggal di alamat dan riwayat
   $('login').hidden = true;
+  $('magic').hidden = true;
   $('app').hidden = false;
   render();
 }
@@ -564,11 +696,47 @@ $('login-form').onsubmit = async (e) => {
     $('login-error').hidden = false;
   } finally { button.disabled = false; }
 };
+$('wa-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const button = form.querySelector('button');
+  const status = $('wa-status');
+  button.disabled = true;
+  status.hidden = true;
+  try {
+    const res = await api('POST', '/api/web/wa-link', { nomor: form.elements.nomor.value.trim() });
+    status.textContent = res.pesan;
+    status.classList.add('ok');
+  } catch (error) {
+    status.textContent = error.message;
+    status.classList.remove('ok');
+  } finally {
+    status.hidden = false;
+    button.disabled = false;
+  }
+};
+$('magic-go').onclick = async (e) => {
+  const button = e.target;
+  button.disabled = true;
+  $('magic-error').hidden = true;
+  try {
+    await api('POST', '/api/web/wa-login', { t: magicToken });
+    await enter();
+  } catch (error) {
+    $('magic-error').textContent = error.message;
+    $('magic-error').hidden = false;
+    $('magic-back').hidden = false;
+    button.disabled = false;
+  }
+};
 $('privacy').onclick = privacy;
 $('notifications').onclick = () => openNotifications({ open, api, notify, demo });
 document.addEventListener('click', async (e) => {
+  if (pending) return;
   if (e.target.closest('[data-create]')) catat();
   if (e.target.closest('[data-whatsapp]')) whatsapp();
+  const daftarDraf = e.target.closest('[data-wa-drafts]');
+  if (daftarDraf) drafWhatsApp(daftarDraf.dataset.waDrafts === 'terbaru');
   const edit = e.target.closest('[data-tx]');
   if (edit) {
     const tx = state.index.get(edit.dataset.tx);
@@ -586,4 +754,7 @@ document.addEventListener('click', async (e) => {
   }
 });
 window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
+window.addEventListener('focus', () => {
+  if (!demo && state.view === 'beranda' && !dialog.open && !pending) render();
+});
 enter().catch((error) => { if (error.status !== 401) fail(error); });

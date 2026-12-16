@@ -2,6 +2,7 @@ import os
 import sqlite3
 import time
 import threading
+from contextlib import contextmanager
 
 _local = threading.local()
 _path = None
@@ -74,6 +75,38 @@ CREATE TABLE IF NOT EXISTS web_sessions (
   expires_at  INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS wa_login_tokens (
+  token_hash  TEXT PRIMARY KEY,
+  expires_at  INTEGER NOT NULL,
+  used_at     INTEGER
+);
+CREATE TABLE IF NOT EXISTS wa_inbox (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  pesan_id    TEXT NOT NULL UNIQUE,
+  event       TEXT NOT NULL,
+  diterima_at REAL NOT NULL
+);
+"""
+
+DRAFT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS drafts (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  jenis       TEXT NOT NULL CHECK (jenis IN ('masuk','keluar')),
+  jumlah      INTEGER CHECK (jumlah IS NULL OR jumlah > 0),
+  kategori    TEXT NOT NULL DEFAULT '',
+  subkategori TEXT NOT NULL DEFAULT '',
+  catatan     TEXT NOT NULL DEFAULT '',
+  tanggal     TEXT NOT NULL,
+  waktu       TEXT NOT NULL DEFAULT '',
+  dompet      TEXT NOT NULL DEFAULT '',
+  sumber      TEXT NOT NULL DEFAULT 'teks' CHECK (sumber IN ('teks','struk','suara')),
+  asal        TEXT NOT NULL DEFAULT 'whatsapp',
+  bukti       TEXT NOT NULL DEFAULT '',
+  pesan_id    TEXT NOT NULL DEFAULT '',
+  balasan_id  TEXT NOT NULL DEFAULT '',
+  dikirim_at  TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
 """
 
 SEED = [
@@ -120,6 +153,14 @@ def close():
         _local.con = None
 
 
+@contextmanager
+def write_transaction():
+    con = connect()
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        yield con
+
+
 def init(path):
     global _path
     close()
@@ -135,6 +176,17 @@ def init(path):
             con.execute("ALTER TABLE transactions ADD COLUMN dompet TEXT NOT NULL DEFAULT ''")
         if "deleted_at" not in columns:
             con.execute("ALTER TABLE transactions ADD COLUMN deleted_at TEXT")
+        if "asal" not in columns:  # '' = web atau Telegram, 'whatsapp' = disimpan dari draf WhatsApp
+            con.execute("ALTER TABLE transactions ADD COLUMN asal TEXT NOT NULL DEFAULT ''")
+        draft_table = con.execute("SELECT sql FROM sqlite_master WHERE name='drafts' AND type='table'").fetchone()
+        if draft_table and "AUTOINCREMENT" not in draft_table["sql"].upper():
+            # Tautan editor lama tidak boleh menunjuk ke draf baru setelah draf sebelumnya dihapus.
+            con.execute("ALTER TABLE drafts RENAME TO drafts_lama")
+            con.execute(DRAFT_SCHEMA)
+            con.execute("INSERT INTO drafts SELECT * FROM drafts_lama")
+            con.execute("DROP TABLE drafts_lama")
+        else:
+            con.execute(DRAFT_SCHEMA)
         con.commit()
     except Exception:
         con.rollback()
@@ -152,12 +204,15 @@ def seed():
                     [(j, k, s, i, n) for n, (j, k, s, i) in enumerate(SEED)])
 
 
-def add_tx(tx):
-    cur = connect().execute(
-        "INSERT INTO transactions (jenis,jumlah,kategori,subkategori,catatan,tanggal,waktu,sumber,dompet) VALUES (?,?,?,?,?,?,?,?,?)",
+def _insert_tx(con, tx):
+    return con.execute(
+        "INSERT INTO transactions (jenis,jumlah,kategori,subkategori,catatan,tanggal,waktu,sumber,dompet,asal) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (tx["jenis"], tx["jumlah"], tx["kategori"], tx["subkategori"], tx.get("catatan", ""),
-         tx["tanggal"], tx.get("waktu", ""), tx.get("sumber", "teks"), tx.get("dompet", "")))
-    return get_tx(cur.lastrowid)
+         tx["tanggal"], tx.get("waktu", ""), tx.get("sumber", "teks"), tx.get("dompet", ""), tx.get("asal", ""))).lastrowid
+
+
+def add_tx(tx):
+    return get_tx(_insert_tx(connect(), tx))
 
 
 def get_tx(tx_id):
@@ -215,6 +270,21 @@ def web_session_valid(token_hash):
 
 def delete_web_session(token_hash):
     connect().execute("DELETE FROM web_sessions WHERE token_hash=?", (token_hash,))
+
+
+def save_wa_login(token_hash, expires_at):
+    """Simpan hash token tautan masuk (tokennya sendiri tidak pernah disimpan); token lama dibersihkan."""
+    con = connect()
+    con.execute("DELETE FROM wa_login_tokens WHERE expires_at <= ?", (int(time.time()) - 86400,))
+    con.execute("INSERT INTO wa_login_tokens (token_hash, expires_at) VALUES (?,?)", (token_hash, expires_at))
+
+
+def use_wa_login(token_hash):
+    """Pakai token sekali: True hanya untuk pemakaian pertama sebelum kedaluwarsa."""
+    now = int(time.time())
+    return connect().execute(
+        "UPDATE wa_login_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at > ?",
+        (now, token_hash, now)).rowcount == 1
 
 
 def list_tx(frm, to):
@@ -288,8 +358,102 @@ def guests_to_remind():
     return [r[0] for r in connect().execute("SELECT tg_id FROM guests WHERE remind=1 ORDER BY tg_id")]
 
 
+# ---------- draf (dari WhatsApp, disimpan atau dibuang dari WhatsApp maupun web) ----------
+
+DRAFT_COLS = ("jenis", "jumlah", "kategori", "subkategori", "catatan", "tanggal", "waktu", "dompet", "sumber", "bukti")
+
+
+def add_draft(d):
+    cols = [c for c in DRAFT_COLS + ("asal", "pesan_id", "dikirim_at") if c in d]
+    row = connect().execute(
+        f"INSERT INTO drafts ({','.join(cols)}) VALUES ({','.join('?' * len(cols))}) RETURNING *",
+        [d[c] for c in cols],
+    ).fetchone()
+    return dict(row)
+
+
+def get_draft(draft_id):
+    row = connect().execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_drafts():
+    return [dict(r) for r in connect().execute("SELECT * FROM drafts ORDER BY id DESC")]
+
+
+def latest_draft():
+    row = connect().execute("SELECT * FROM drafts ORDER BY id DESC LIMIT 1").fetchone()
+    return dict(row) if row else None
+
+
+def draft_by_message(msg_id):
+    """Draf yang lahir dari pesan itu, atau yang kartunya (balasan Gufinn) dikutip."""
+    if not msg_id:
+        return None
+    row = connect().execute(
+        "SELECT * FROM drafts WHERE pesan_id=? OR instr(',' || balasan_id || ',', ',' || ? || ',') > 0 ORDER BY id DESC LIMIT 1",
+        (msg_id, msg_id)).fetchone()
+    return dict(row) if row else None
+
+
+def update_draft(draft_id, patch):
+    cols = [c for c in DRAFT_COLS if c in patch]
+    if not cols:
+        return get_draft(draft_id)
+    row = connect().execute(
+        f"UPDATE drafts SET {', '.join(c + '=?' for c in cols)} WHERE id=? RETURNING *",
+        [patch[c] for c in cols] + [draft_id],
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def add_draft_card(draft_id, msg_id):
+    """Ingat id kartu draf yang dikirim Gufinn (lima terakhir) supaya kutipan kartu lama tetap menunjuk draf yang sama."""
+    d = get_draft(draft_id)
+    if d and msg_id and "," not in msg_id:
+        ids = [x for x in d["balasan_id"].split(",") if x][-4:] + [msg_id]
+        connect().execute("UPDATE drafts SET balasan_id=? WHERE id=?", (",".join(ids), draft_id))
+
+
+def delete_draft(draft_id):
+    return connect().execute("DELETE FROM drafts WHERE id=?", (draft_id,)).rowcount == 1
+
+
+def commit_draft(draft_id, tx):
+    """Hapus draf dan simpan transaksinya dalam satu transaksi database → transaksi tersimpan, atau None kalau drafnya
+    sudah disimpan atau dibuang dari tempat lain (WhatsApp dan web tidak bisa menyimpan draf yang sama dua kali)."""
+    con = connect()
+    con.execute("SAVEPOINT simpan_draf")
+    try:
+        if con.execute("DELETE FROM drafts WHERE id=?", (draft_id,)).rowcount != 1:
+            return None
+        tx_id = _insert_tx(con, tx)
+    except BaseException:
+        con.execute("ROLLBACK TO simpan_draf")
+        raise
+    finally:
+        con.execute("RELEASE simpan_draf")
+    return get_tx(tx_id)
+
+
 def claim(kind, key):
     return connect().execute("INSERT OR IGNORE INTO sent_reports (kind, period_key) VALUES (?,?)", (kind, key)).rowcount == 1
+
+
+def inbox_add(mid, event, diterima_at):
+    con = connect()
+    con.execute("PRAGMA synchronous=FULL")
+    con.execute(
+        "INSERT OR IGNORE INTO wa_inbox (pesan_id, event, diterima_at) "
+        "SELECT ?, ?, ? WHERE NOT EXISTS "
+        "(SELECT 1 FROM sent_reports WHERE kind='wa' AND period_key=?)",
+        (mid, event, diterima_at, mid),
+    )
+
+
+def clean_claims():
+    """Tanda id pesan WhatsApp yang sudah diproses cukup disimpan seminggu (WAHA tidak mengirim ulang selama itu)."""
+    connect().execute("DELETE FROM sent_reports WHERE kind='wa' AND sent_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days')")
 
 
 def unclaim(kind, key):
@@ -314,6 +478,10 @@ def snapshot(dest):
     connect().execute("VACUUM INTO ?", (dest,))
     chk = sqlite3.connect(dest)
     try:
+        # Kotak masuk bersifat sementara. Jangan simpan isi webhook dalam cadangan harian.
+        chk.execute("PRAGMA secure_delete=ON")
+        chk.execute("DELETE FROM wa_inbox")
+        chk.commit()
         ok = chk.execute("PRAGMA quick_check").fetchone()[0] == "ok"
     finally:
         chk.close()
