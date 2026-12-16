@@ -192,7 +192,10 @@ def draf_dari_teks(pesan, teks, sumber="teks", tambahan=(), bukti=None):
     if p["error"] == "kosong":
         return False
     if sumber == "suara":
-        p["catatan"] = parse.rapikan_catatan(p["catatan"], CATATAN_SUARA)
+        catatan = p["catatan"]
+        if p["multiple"]:  # dua nominal terucap: catatan hanya bagian milik nominal yang dipakai
+            catatan = parse.parse_text(rest[:parse.parse_amount(rest)["span"][1]], t.date())["catatan"] or catatan
+        p["catatan"] = parse.rapikan_catatan(catatan, CATATAN_SUARA)
     tambahan = list(tambahan)
     jumlah = p["jumlah"]
     if p["error"] == "range" and not p["ambiguous"]:

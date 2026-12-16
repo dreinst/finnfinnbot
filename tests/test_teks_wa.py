@@ -107,7 +107,7 @@ class KategoriAngkaTest(SuaraBase):
         self.assertEqual(db.latest_draft()["subkategori"], "Parkir")
         self.voice("Parkir lima ribu sama bensin lima puluh ribu")
         d = db.latest_draft()
-        self.assertEqual((d["jumlah"], d["subkategori"]), (5000, "Parkir"))
+        self.assertEqual((d["jumlah"], d["subkategori"], d["catatan"]), (5000, "Parkir", "Parkir"))
         self.assertIn("⚠️ Ada 2 angka: 5.000 dan 50.000. Kupakai *Rp 5.000*.\n"
                       "Kalau salah, balas *ubah 50rb*. Yang satu lagi kirim sebagai catatan baru.", self.last())
 
@@ -361,3 +361,41 @@ class PeringatanSistemTest(ChatBase):
         self.assertEqual(teks, "🔔 *Piutang jatuh tempo hari ini*\n• Budi · sisa Rp 500.000\n  _pinjam buat servis motor_\n"
                                "Masih ada 2 piutang yang sudah lewat jatuh tempo.\n"
                                "Lihat di web: https://contoh.test/gufinn#piutang")
+
+
+# Kalimat yang dipakai persis dari rancangan teks dan memang lebih panjang dari 38 karakter.
+KALIMAT_PANJANG = ("Kirim teks, foto struk", "Balas kartu draf tertentu", "*hapus terakhir* catatan", "📈 Naik paling banyak",
+                   "Ada yang terlewat?", "Kira-kira ", "🔥 Hari paling boros", "Bisa dikembalikan 30 hari",
+                   "🍽 Makanan & Minuman Rp", "Selamat tahun baru!")
+
+
+class BentukPesanTest(ChatBase):
+    def semua_pesan(self):
+        hari = wachat.hari_ini()
+        db.meta_set("budget_bulanan", "6000000")
+        for i in range(1, 25):
+            db.add_tx({"jenis": "keluar", "jumlah": 35000 + i * 1000, "kategori": "Makanan & Minuman",
+                       "subkategori": "Makan di luar", "catatan": "Makan siang",
+                       "tanggal": (hari - timedelta(i)).isoformat(), "dompet": "GoPay"})
+        for teks in ("kopi 38rb gopay", "ok", "kopi 20rb", "kategori", "draf", "gaji 7,5jt bca", "ok", "menu", "laporan",
+                     "minggu ini", "bulan ini", "hapus terakhir", "urungkan", "batal", "halo"):
+            self.say(teks)
+        return self.waha.texts()
+
+    def test_lebar_baris_dan_tanpa_tanda_pisah_panjang(self):
+        pesan = self.semua_pesan()
+        pesan.append(teks_wa.tahunan(wachat.hari_ini().year))
+        for teks in pesan:
+            self.assertNotIn("—", teks)
+            self.assertNotIn("–", teks)
+            for baris in teks.split("\n"):
+                if baris.startswith(KALIMAT_PANJANG) or "://" in baris or "minggu lalu (" in baris:
+                    continue
+                self.assertLessEqual(len(baris.replace("*", "").replace("_", "").replace("```", "")), 38, baris)
+
+    def test_tersimpan_pemasukan_menyebut_masuk_bulan_ini(self):
+        self.say("gaji 7,5jt bca")
+        self.say("ok")
+        bulan = teks_wa.BULAN_FULL[wachat.hari_ini().month - 1]
+        self.assertIn(f"Rp 7.500.000 masuk · 💼 Gaji\n💳 BCA · ", self.last())
+        self.assertIn(f"{bulan} masuk *Rp 7.500.000*\n{bulan} keluar Rp 0\nSisa Rp 7.500.000", self.last())
