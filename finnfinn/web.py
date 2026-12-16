@@ -650,7 +650,7 @@ class Handler(BaseHTTPRequestHandler):
         """Transaksi dicatat lewat web: satu kejadian notifikasi (pemasukan ke WhatsApp dan push, pengeluaran ke push)."""
         try:
             notif.catat("pemasukan" if tx["jenis"] == "masuk" else "pengeluaran", f"tx:{tx['id']}",
-                        {"tx": tx["id"], "asal": "web"})
+                        {"tx": tx["id"], "asal": "web"}, sekali=True)
         except sqlite3.Error:
             log.exception("Kejadian notifikasi transaksi gagal dicatat")
 

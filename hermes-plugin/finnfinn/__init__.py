@@ -1,5 +1,7 @@
 """Gufinn tools for Hermes: owner-only (locked in the gatekeeper, not by role).
 
+Gufinn serves several people; this plugin only ever reads and writes the owner's rows (users.peran = 'pemilik').
+
 Reads/writes the same SQLite file Gufinn uses. Kept intentionally
 separate from the finnfinn/ package (different Python version, different
 process) — plain sqlite3, mirroring its schema rather than importing it.
@@ -27,8 +29,27 @@ def _kolom(con):
 
 
 def _hidup(con):
-    """Saringan baris Sampah. Kosong untuk database lama yang belum punya kolom deleted_at (semua barisnya hidup)."""
-    return " AND deleted_at IS NULL" if "deleted_at" in _kolom(con) else ""
+    """Saringan baris Sampah dan pemilik. Bagian yang kolomnya belum ada (database lama) dilewati."""
+    return (" AND deleted_at IS NULL" if "deleted_at" in _kolom(con) else "") + _milik(con)
+
+
+def _pemilik(con):
+    """Id pengguna pemilik, atau None untuk database dari sebelum ada banyak orang (semua barisnya milik pemilik)."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone():
+        return None
+    row = con.execute("SELECT id FROM users WHERE peran='pemilik'").fetchone()
+    return int(row["id"]) if row else -1  # tabel ada tanpa pemilik: jangan cocokkan baris siapa pun
+
+
+def _milik(con):
+    owner = _pemilik(con)
+    return "" if owner is None or "user_id" not in _kolom(con) else f" AND user_id = {owner}"
+
+
+def _kategori_pemilik(con):
+    """Kategori bawaan (dikelola pemilik). Kategori tambahan anggota tidak pernah terlihat."""
+    kolom = {r["name"] for r in con.execute("PRAGMA table_info(categories)")}
+    return " AND user_id IS NULL" if "user_id" in kolom else ""
 
 
 def _range(periode):
@@ -115,11 +136,11 @@ def finnfinn_ubah_kategori(args, **_):
         hidup = _hidup(con)
         tx = con.execute("SELECT * FROM transactions WHERE id=?" + hidup, (tx_id,)).fetchone()
         if not tx:
-            ada = con.execute("SELECT 1 FROM transactions WHERE id=?", (tx_id,)).fetchone()
+            ada = con.execute("SELECT 1 FROM transactions WHERE id=?" + _milik(con), (tx_id,)).fetchone()
             return json.dumps({"ok": False, "error": "transaksi ada di Sampah, pulihkan dulu di web" if ada
                                else "transaksi tidak ditemukan"})
-        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=? AND aktif=1",
-                           (tx["jenis"], kategori, sub)).fetchone()
+        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=? AND aktif=1"
+                           + _kategori_pemilik(con), (tx["jenis"], kategori, sub)).fetchone()
         if not leaf:
             return json.dumps({"ok": False, "error": f"kategori '{kategori} › {sub}' tidak ada untuk jenis {tx['jenis']}"})
         con.execute("UPDATE transactions SET kategori=?, subkategori=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
@@ -141,6 +162,7 @@ def finnfinn_kategori(args, **_):
         p.append(jenis)
     con = _connect()
     try:
+        q += _kategori_pemilik(con)
         rows = [dict(r) for r in con.execute(q + " ORDER BY jenis, urutan", p)]
     finally:
         con.close()
@@ -169,14 +191,25 @@ def finnfinn_catat_transaksi(args, **_):
         return json.dumps({"ok": False, "error": "tanggal harus format YYYY-MM-DD"})
     con = _connect()
     try:
-        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=? AND aktif=1",
-                           (jenis, kategori, sub)).fetchone()
+        leaf = con.execute("SELECT 1 FROM categories WHERE jenis=? AND kategori=? AND subkategori=? AND aktif=1"
+                           + _kategori_pemilik(con), (jenis, kategori, sub)).fetchone()
         if not leaf:
             return json.dumps({"ok": False, "error": f"kategori '{kategori} › {sub}' tidak ada untuk jenis {jenis}. "
                                                        "Cek daftar valid dengan finnfinn_kategori."})
-        cur = con.execute(
-            "INSERT INTO transactions (jenis,jumlah,kategori,subkategori,catatan,tanggal,waktu,sumber) VALUES (?,?,?,?,?,?,?,?)",
-            (jenis, jumlah, kategori, sub, catatan, tanggal, waktu, "struk"))
+        owner = _pemilik(con)
+        kolom = ["jenis", "jumlah", "kategori", "subkategori", "catatan", "tanggal", "waktu", "sumber"]
+        nilai = [jenis, jumlah, kategori, sub, catatan, tanggal, waktu, "struk"]
+        if owner is not None and "user_id" in _kolom(con):
+            kolom.append("user_id")
+            nilai.append(owner)
+        con.execute("BEGIN IMMEDIATE")
+        cur = con.execute(f"INSERT INTO transactions ({','.join(kolom)}) VALUES ({','.join('?' * len(kolom))})", nilai)
+        if jenis == "masuk" and owner is not None and con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='notifikasi'").fetchone():
+            # Gufinn mengirim kabar pemasukan ini ke WhatsApp dan push pemilik (sekali), sesuai sakelarnya.
+            con.execute("INSERT OR IGNORE INTO notifikasi (user_id, jenis, kunci, data) VALUES (?, 'pemasukan', ?, ?)",
+                        (owner, f"tx:{cur.lastrowid}", json.dumps({"tx": cur.lastrowid, "asal": "hermes"})))
+        con.execute("COMMIT")
         row = dict(con.execute("SELECT * FROM transactions WHERE id=?", (cur.lastrowid,)).fetchone())
     finally:
         con.close()
@@ -192,7 +225,8 @@ def finnfinn_hapus_transaksi(args, **_):
         if "deleted_at" not in _kolom(con):
             return json.dumps({"ok": False, "error": "database Gufinn belum diperbarui, hapus lewat web"})
         # format waktu sama dengan db.delete_tx supaya pulihkan, daftar, dan bersihkan Sampah tetap benar
-        cur = con.execute("UPDATE transactions SET deleted_at=datetime('now') WHERE id=? AND deleted_at IS NULL", (tx_id,))
+        cur = con.execute("UPDATE transactions SET deleted_at=datetime('now') WHERE id=? AND deleted_at IS NULL"
+                          + _milik(con), (tx_id,))
         if cur.rowcount != 1:
             return json.dumps({"ok": False, "error": "transaksi tidak ditemukan atau sudah di Sampah"})
         row = dict(con.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone())

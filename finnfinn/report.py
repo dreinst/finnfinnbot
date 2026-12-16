@@ -246,8 +246,11 @@ def build_tahunan(year):
 def backup(day=None):
     """Snapshot to <DB dir>/backups/finnfinn-YYYYMMDD.db, keep the newest 14, truncate the WAL; → path."""
     day = day or datetime.now(config.WIB).date()
+    from . import notif  # notif mengimpor teks_wa, yang mengimpor modul ini
+
     db.clean_trash()
     db.clean_claims()
+    notif.bersihkan()
     bdir = os.path.join(os.path.dirname(config.DB_PATH) or ".", "backups")
     dest = db.snapshot(os.path.join(bdir, f"finnfinn-{day:%Y%m%d}.db"))
     for f in sorted(f for f in os.listdir(bdir) if f.startswith("finnfinn-"))[:-14]:

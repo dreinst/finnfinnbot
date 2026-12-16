@@ -52,20 +52,24 @@ def pengaturan():
     return {jenis: {s: nyala(jenis, s) for s in SALURAN if s in saluran} for jenis, saluran in JENIS.items()}
 
 
+def _saluran(user_id, jenis, kecuali=()):
+    return [s for s in SALURAN if s not in kecuali and nyala(jenis, s, user_id)
+            and not (s == "whatsapp" and not wa.configured()) and not (s == "push" and not push.enabled())]
+
+
 def _perluas(con, nid, user_id, jenis, kecuali=()):
-    for s in SALURAN:
-        if s in kecuali or not nyala(jenis, s, user_id):
-            continue
-        if (s == "whatsapp" and not wa.configured()) or (s == "push" and not push.enabled()):
-            continue
+    for s in _saluran(user_id, jenis, kecuali):
         con.execute("INSERT OR IGNORE INTO notifikasi_kirim (notifikasi_id, saluran) VALUES (?,?)", (nid, s))
     con.execute("UPDATE notifikasi SET diperluas_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (nid,))
 
 
-def catat(jenis, kunci, data=None, *, kecuali=()):
+def catat(jenis, kunci, data=None, *, kecuali=(), sekali=False):
     """Kejadian untuk pengguna aktif. Memanggil lagi dengan kunci sama tidak membuat kejadian baru, hanya menambah
-    saluran yang baru dinyalakan (dan tidak mengirim ulang saluran yang sudah ada). → id kejadian."""
+    saluran yang baru dinyalakan (dan tidak mengirim ulang saluran yang sudah ada). sekali=True (kejadian transaksi):
+    tidak dicatat kalau tidak ada saluran yang nyala. → id kejadian atau None."""
     u = db.uid()
+    if sekali and not _saluran(u, jenis, kecuali):
+        return None
     con = db.connect()
     con.execute("SAVEPOINT notif")
     try:
@@ -138,6 +142,14 @@ def _kirim_push(con, r, data, hari_ini):
 
 
 _KIRIM = {"whatsapp": _kirim_wa, "push": _kirim_push}
+
+
+def bersihkan():
+    """Kejadian lebih dari 30 hari dibuang bersama baris kirimnya (semua orang)."""
+    con = db.connect()
+    lama = "SELECT id FROM notifikasi WHERE dibuat_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 days')"
+    con.execute(f"DELETE FROM notifikasi_kirim WHERE notifikasi_id IN ({lama})")
+    con.execute(f"DELETE FROM notifikasi WHERE id IN ({lama})")
 
 
 def proses(sekarang=None, batas=20):
