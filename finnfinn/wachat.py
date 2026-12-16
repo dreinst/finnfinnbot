@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta
 from functools import partial
 
-from . import config, db, ocr, parse, report, stt, wa
+from . import config, db, ocr, parse, stt, wa
 from . import teks_wa as tw
 
 log = logging.getLogger("finnfinn.wachat")
@@ -434,17 +434,17 @@ def cmd_urungkan(pesan, _arg):
 
 
 def cmd_laporan(pesan, _arg):
-    balas(pesan, wa.html_ke_wa(report.build_harian(wib().date())))
+    balas(pesan, tw.harian(hari_ini()))
 
 
 def cmd_minggu(pesan, _arg):
-    today = wib().date()
-    balas(pesan, wa.html_ke_wa(report.build_mingguan(today - timedelta(today.weekday()))))
+    today = hari_ini()
+    balas(pesan, tw.mingguan(today - timedelta(today.weekday()), today))
 
 
 def cmd_bulan(pesan, _arg):
-    today = wib().date()
-    balas(pesan, wa.html_ke_wa(report.build_bulanan(today.year, today.month)))
+    today = hari_ini()
+    balas(pesan, tw.bulanan(today.year, today.month, today))
 
 
 LINK_SECONDS = 600

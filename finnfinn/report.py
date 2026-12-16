@@ -84,9 +84,9 @@ def terminal(e):
 
 
 def send_owners(text, *, lewat_wa):
-    """Kirim laporan lewat kanal yang dipilih saat pekerjaan dijadwalkan."""
+    """Kirim laporan lewat kanal yang dipilih saat pekerjaan dijadwalkan. lewat_wa: text sudah berformat WhatsApp."""
     if lewat_wa:
-        return wa.send_owners(wa.html_ke_wa(text))
+        return wa.send_owners(text)
     errs = []
     for uid in sorted(config.OWNER_IDS):
         try:
@@ -265,8 +265,19 @@ def _remind(tg_id):
         db.guest_delete(tg_id)  # blocked / deactivated / never started: drop the id entirely
 
 
+def _laporan(jenis, lewat_wa, *args):
+    """Teks laporan sesuai kanal: WhatsApp dari teks_wa, Telegram dari pembangun HTML di sini."""
+    if not lewat_wa:
+        return {"harian": build_harian, "mingguan": build_mingguan, "bulanan": build_bulanan,
+                "tahunan": build_tahunan}[jenis](*args)
+    from . import teks_wa  # teks_wa mengimpor modul ini
+    if jenis == "mingguan":
+        return teks_wa.mingguan(args[0], args[0] + timedelta(6), terjadwal=True)
+    return getattr(teks_wa, jenis)(*args)
+
+
 def _bulanan(year, month, lewat_wa):
-    send_owners(build_bulanan(year, month), lewat_wa=lewat_wa)
+    send_owners(_laporan("bulanan", lewat_wa, year, month), lewat_wa=lewat_wa)
     if not lewat_wa and config.BACKUP_TO_TELEGRAM:
         path = backup()
         for uid in sorted(config.OWNER_IDS):
@@ -279,11 +290,12 @@ def _windowed(d, tz, lewat_wa):
     jobs = []
     if d.weekday() == 6:
         jobs.append(("mingguan", "%d-W%02d" % d.isocalendar()[:2],
-                     lambda: send_owners(build_mingguan(d - timedelta(6)), lewat_wa=lewat_wa), at(23, 5)))
+                     lambda: send_owners(_laporan("mingguan", lewat_wa, d - timedelta(6)), lewat_wa=lewat_wa), at(23, 5)))
     if (d + timedelta(1)).month != d.month:
         jobs.append(("bulanan", d.strftime("%Y-%m"), lambda: _bulanan(d.year, d.month, lewat_wa), at(23, 10)))
     if (d.month, d.day) == (1, 1):
-        jobs.append(("tahunan", str(d.year - 1), lambda: send_owners(build_tahunan(d.year - 1), lewat_wa=lewat_wa), at(8, 0)))
+        jobs.append(("tahunan", str(d.year - 1),
+                     lambda: send_owners(_laporan("tahunan", lewat_wa, d.year - 1), lewat_wa=lewat_wa), at(8, 0)))
     return jobs
 
 
@@ -327,7 +339,7 @@ def _awal_laporan_wa(now):
 def _harian(today, lewat_wa):
     if lewat_wa and not wa.pengaturan("laporan_harian"):
         raise wa.WaNonaktif("Laporan harian WhatsApp dimatikan.")
-    send_owners(build_harian(today), lewat_wa=lewat_wa)
+    send_owners(_laporan("harian", lewat_wa, today), lewat_wa=lewat_wa)
 
 
 def tick(now):

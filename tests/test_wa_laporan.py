@@ -44,7 +44,7 @@ class LaporanWaTest(WaBase):
         db.init(db._path)
         report.tick(awal.replace(minute=5))
         self.assertEqual(len(self.waha.texts()), 1)
-        self.assertIn("*Laporan Mingguan", self.waha.texts()[0])
+        self.assertIn("*Laporan mingguan", self.waha.texts()[0])
 
     def test_aktivasi_setelah_jam_laporan_harian_menunggu_esok(self):
         db.meta_set("wa_laporan_harian", "1")
@@ -68,7 +68,7 @@ class LaporanWaTest(WaBase):
         report.tick(now)
         teks = self.waha.texts()
         self.assertEqual(len(teks), 4)
-        for judul in ("Laporan Harian", "Laporan Mingguan", "Laporan Bulanan", "Ringkasan Tahunan"):
+        for judul in ("Laporan Minggu, 3 Jan", "Laporan mingguan, 28 Des-3 Jan", "Laporan bulanan, Desember 2026", "Ringkasan tahun 2026"):
             self.assertTrue(any(f"*{judul}" in t for t in teks))
         for t in teks:
             for potongan in ("<b>", "<pre>", "/budgetbaru", "—", "–"):
@@ -90,7 +90,7 @@ class LaporanWaTest(WaBase):
             db.meta_set("wa_laporan_harian", "1")
             report.tick(now)
             self.assertEqual(send.call_count, 1)
-        self.assertIn("*Laporan Harian", self.waha.texts()[0])
+        self.assertIn("*Laporan ", self.waha.texts()[0])
 
     def test_jeda_setelah_penjadwalan_tidak_menghabiskan_klaim(self):
         db.meta_set("wa_laporan_harian", "1")

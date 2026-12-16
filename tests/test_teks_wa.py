@@ -276,3 +276,58 @@ class TanggalLainTest(ChatBase):
         for tanggal, sebut in (("2026-12-15", "kemarin"), ("2026-12-06", "Min, 6 Des"),
                                ("2025-12-06", "6 Des 2025, 375 hari lalu")):
             self.assertEqual(teks_wa.peringatan_tanggal(tanggal, hari)[0], f"⚠️ Tanggal struk {sebut}.")
+
+
+class LaporanTest(ChatBase):
+    def tx(self, tanggal, jumlah, jenis="keluar", kategori="Makanan & Minuman", sub="Makan di luar", dompet=""):
+        db.add_tx({"jenis": jenis, "jumlah": jumlah, "kategori": kategori, "subkategori": sub, "tanggal": tanggal,
+                   "dompet": dompet})
+
+    def test_minggu_ini_dibanding_rentang_yang_sama(self):
+        for tanggal, jumlah in (("2026-12-07", 100000), ("2026-12-09", 179000), ("2026-12-12", 900000),
+                                ("2026-12-14", 37000), ("2026-12-16", 239000)):
+            self.tx(tanggal, jumlah)
+        teks = teks_wa.mingguan(date(2026, 12, 14), date(2026, 12, 16))
+        self.assertIn("📆 *Minggu ini, 14-16 Des*\nKeluar *Rp 276.000*\n"
+                      "Hampir sama dengan Sen-Rab minggu lalu (Rp 279.000)", teks)
+        self.assertNotIn("Kam", teks)
+        self.assertNotIn("🎯", teks)
+        self.assertNotIn("Masuk", teks)
+        penuh = teks_wa.mingguan(date(2026, 12, 7), date(2026, 12, 13), terjadwal=True)
+        self.assertIn("📆 *Laporan mingguan, 7-13 Des*", penuh)
+        self.assertIn("\nMin ", penuh)
+
+    def test_bulan_berjalan(self):
+        self.tx("2026-11-10", 1_000_000)
+        self.tx("2026-11-25", 5_000_000)
+        self.tx("2026-12-06", 495000, dompet="GoPay")
+        self.tx("2026-12-15", 1_505_000)
+        self.tx("2026-12-01", 9_500_000, "masuk", "Gaji", "Umum", "BCA")
+        teks = teks_wa.bulanan(2026, 12, date(2026, 12, 16))
+        self.assertIn("🗓 *Desember 2026, sampai tgl 16*\nMasuk Rp 9.500.000\nKeluar *Rp 2.000.000*\n"
+                      "Sisa Rp 7.500.000 (79% dari masuk)\nRata-rata keluar Rp 125.000 per hari\n"
+                      "100% lebih boros dari 1-16 Nov", teks)
+        self.assertIn("15-16", teks)
+        self.assertNotIn("22-28", teks)
+        self.assertIn("*Keluar per dompet*\n💳 tanpa dompet Rp 1.505.000\nGoPay Rp 495.000", teks)
+        self.assertNotIn("🎯", teks)
+        self.assertNotIn("saldo", teks.lower())
+        penuh = teks_wa.bulanan(2026, 11)
+        self.assertIn("🗓 *Laporan bulanan, November 2026*", penuh)
+        self.assertIn("29-30", penuh)
+
+    def test_rentang_pembanding_akhir_bulan(self):
+        self.assertEqual(teks_wa.rentang_lalu(date(2027, 3, 1), date(2027, 3, 31)), (date(2027, 2, 1), date(2027, 2, 28)))
+        self.assertEqual(teks_wa.rentang_lalu(date(2026, 11, 1), date(2026, 11, 30), penuh=True),
+                         (date(2026, 10, 1), date(2026, 10, 31)))
+
+    def test_harian_dan_anggaran(self):
+        self.tx("2026-12-16", 203000)
+        self.assertNotIn("🎯", teks_wa.harian(date(2026, 12, 16)))
+        db.meta_set("budget_bulanan", "6000000")
+        teks = teks_wa.harian(date(2026, 12, 16))
+        self.assertIn("🌙 *Laporan Rabu, 16 Des*\nKeluar *Rp 203.000* · 1 catatan", teks)
+        self.assertIn("🎯 Anggaran sisa Rp 5.797.000\nKira-kira Rp 362.000 per hari, 16 hari lagi", teks)
+        db.meta_set("budget_bulanan", "100000")
+        self.assertIn("🎯 Anggaran lewat Rp 103.000", teks_wa.harian(date(2026, 12, 16)))
+        self.assertIn("Hari ini belum ada catatan.", teks_wa.harian(date(2026, 12, 19)))

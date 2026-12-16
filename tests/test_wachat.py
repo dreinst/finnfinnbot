@@ -213,8 +213,9 @@ class DrafTest(ChatBase):
         for cmd in ("laporan", "minggu ini", "bulan ini", "menu"):
             self.say(cmd)
         texts = self.waha.texts()
-        self.assertIn("*Laporan Harian: ", texts[-4])
+        self.assertIn("*Laporan ", texts[-4])
         self.assertIn("```", texts[-3])
+        self.assertIn("```", texts[-2])
         self.assertNotIn("/budgetbaru", texts[-2])
         self.assertTrue(texts[-1].startswith("📒 *Cara pakai Gufinn*"))
         for text in texts:

@@ -161,12 +161,12 @@ def uji(waha, folder):
                  "debtor": "Pemilik uji", "amount": 5000, "due_date": hari.date().isoformat()}, status=201)
             http("POST", "/api/wa/pengaturan", {"pengingat_tagihan": True})
             tunggu(lambda: pesan("*Piutang jatuh tempo*"), "pengingat piutang")
-        tunggu(lambda: pesan("*Laporan Harian"), "laporan harian")
+        tunggu(lambda: pesan("*Laporan "), "laporan harian")
         tick = sehat()["last_tick"]
 
     with server():
         tunggu(lambda: sehat()["last_tick"] != tick, "penjadwal setelah restart")
-        for judul in ("*Laporan Harian", "*Piutang jatuh tempo*"):
+        for judul in ("*Laporan ", "*Piutang jatuh tempo"):
             assert sum(judul in t for t in waha.texts()) <= 1
         assert {item["chatId"] for item in waha.sent} == {OWNER + "@c.us"}
         assert http("GET", "/api/drafts") == []
