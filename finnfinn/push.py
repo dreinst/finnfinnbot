@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from . import config, db, wa
+from . import config, db, receivables, teks_wa, wa
 
 log = logging.getLogger("finnfinn.push")
 PAYLOADS = {
@@ -107,9 +107,12 @@ def tick(now):
         if devices and db.claim("push_piutang", today):
             enqueue("due")
         if ingat_wa and db.claim("wa_piutang", today):
-            title, body, path = PAYLOADS["due"]
+            semua = [r for r in receivables.list_all() if r["due_date"] and r["amount"] > r["paid"]]
+            teks = teks_wa.piutang_jatuh_tempo([r for r in semua if r["due_date"] == today],
+                                               sum(r["due_date"] < today for r in semua),
+                                               f"{config.GUFINN_ORIGIN}{PAYLOADS['due'][2]}")
             try:
-                wa.send_owners(f"*{title}*\n{body}\n{config.GUFINN_ORIGIN}{path}")
+                wa.send_owners(teks)
             except wa.WahaBelumTerkirim:
                 db.unclaim("wa_piutang", today)
             except wa.WahaError:

@@ -137,6 +137,4 @@ class LaporanWaTest(WaBase):
             push.tick(jam)
             push.tick(jam)
         self.assertEqual(len(self.waha.sent), 1)
-        self.assertIn("*Piutang jatuh tempo*", self.waha.texts()[0])
-        self.assertNotIn("Nama", self.waha.texts()[0])
-        self.assertNotIn("5.000", self.waha.texts()[0])
+        self.assertIn("*Piutang jatuh tempo hari ini*\n• Nama · sisa Rp 5.000\nLihat di web: ", self.waha.texts()[0])

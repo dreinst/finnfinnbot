@@ -5,7 +5,7 @@ import unittest
 import unittest.mock
 from datetime import date, datetime, timedelta
 
-from finnfinn import config, db, ocr, stt, teks_wa, wachat
+from finnfinn import config, db, ocr, report, stt, teks_wa, wa, wachat
 
 from .test_wachat import ChatBase
 from .wa_bantu import event
@@ -331,3 +331,33 @@ class LaporanTest(ChatBase):
         db.meta_set("budget_bulanan", "100000")
         self.assertIn("🎯 Anggaran lewat Rp 103.000", teks_wa.harian(date(2026, 12, 16)))
         self.assertIn("Hari ini belum ada catatan.", teks_wa.harian(date(2026, 12, 19)))
+
+
+class PeringatanSistemTest(ChatBase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, report, "_alert_at", report._alert_at)
+        report._alert_at = None
+
+    def test_pesan_gagal_menyebut_jam_dan_tanpa_isi_galat(self):
+        with unittest.mock.patch.object(wachat, "draf_dari_teks", side_effect=KeyError("isi privat")):
+            self.say("kopi 20rb")
+        self.assertRegex(self.last(), r"^⚠️ Pesanmu jam \d\d\.\d\d belum bisa kuproses\. Kirim ulang ya\.\n_Kode: KeyError_$")
+
+    def test_tautan_masuk_gagal(self):
+        def gagal():
+            raise KeyError("x")
+        wa.enqueue_job(gagal, "tautan masuk web")
+        wa.wait_idle()
+        self.assertEqual(self.last(), teks_wa.TAUTAN_GAGAL)
+
+    def test_laporan_gagal(self):
+        report.alert_error(ValueError("isi privat"))
+        self.assertEqual(self.last(), "⚠️ Laporan otomatis gagal disiapkan (ValueError). Aku coba lagi nanti.")
+
+    def test_pengingat_piutang_memuat_catatan_dan_yang_lewat(self):
+        teks = teks_wa.piutang_jatuh_tempo([{"debtor": "Budi", "amount": 700000, "paid": 200000,
+                                             "note": "pinjam buat servis motor"}], 2, "https://contoh.test/gufinn#piutang")
+        self.assertEqual(teks, "🔔 *Piutang jatuh tempo hari ini*\n• Budi · sisa Rp 500.000\n  _pinjam buat servis motor_\n"
+                               "Masih ada 2 piutang yang sudah lewat jatuh tempo.\n"
+                               "Lihat di web: https://contoh.test/gufinn#piutang")

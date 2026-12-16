@@ -590,7 +590,7 @@ async function whatsapp() {
       <div class="spread"><h3>Nomor Gufinn</h3><strong>${esc(data.nomor || 'Belum tersedia')}</strong></div>
       ${data.tersedia ? `<label class="wa-toggle"><span>Laporan harian 23.00 WIB</span>
         <input type="checkbox" role="switch" name="laporan_harian" ${data.laporan_harian ? 'checked' : ''}></label>
-      <label class="wa-toggle"><span>Pengingat tagihan</span>
+      <label class="wa-toggle"><span>Pengingat piutang</span>
         <input type="checkbox" role="switch" name="pengingat_tagihan" ${data.pengingat_tagihan ? 'checked' : ''}></label>` : ''}
       </section>
       ${data.tersedia ? `<button id="wa-test" type="button" class="secondary" ${connected ? '' : 'disabled'}>Kirim pesan uji</button>

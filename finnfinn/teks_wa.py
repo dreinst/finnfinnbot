@@ -739,3 +739,31 @@ def tahunan(year):
                   f"🔥 Paling boros: {boros[0]} ({rp(boros[1])})", "", "*3 kategori terbesar*",
                   *_baris_kategori(cat, keluar, 3)]
     return "\n".join(lines + ["", "Selamat tahun baru! Tahun ini kita catat lebih rapi lagi 🌱"])
+
+
+# ---------- pengingat dan peringatan sistem ----------
+
+def piutang_jatuh_tempo(hari_ini_jatuh, lewat, tautan):
+    """hari_ini_jatuh = piutang belum lunas yang jatuh tempo hari ini, lewat = jumlah yang sudah lewat tempo."""
+    lines = ["🔔 *Piutang jatuh tempo hari ini*"]
+    for r in hari_ini_jatuh[:5]:
+        lines.append(f"• {potong(bersih(r['debtor']), 40)} · sisa {rp(r['amount'] - r['paid'])}")
+        if r["note"]:
+            lines.append(f"  _{potong(bersih(r['note']), 60)}_")
+    if len(hari_ini_jatuh) > 5:
+        lines.append(f"…dan {len(hari_ini_jatuh) - 5} lagi")
+    if lewat:
+        lines.append(f"Masih ada {lewat} piutang yang sudah lewat jatuh tempo.")
+    return "\n".join(lines + [f"Lihat di web: {tautan}"])
+
+
+TAUTAN_GAGAL = "⚠️ Tautan masuk web gagal dikirim. Minta lagi dari layar Masuk."
+
+
+def pesan_gagal(jam, galat):
+    """Isi pesan galat tidak pernah ikut, hanya nama jenisnya."""
+    return f"⚠️ Pesanmu jam {jam.strftime('%H.%M')} belum bisa kuproses. Kirim ulang ya.\n_Kode: {galat}_"
+
+
+def laporan_gagal(galat):
+    return f"⚠️ Laporan otomatis gagal disiapkan ({galat}). Aku coba lagi nanti."

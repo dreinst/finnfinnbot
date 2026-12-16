@@ -74,8 +74,9 @@ def alert(text, *, teks_wa=None):
 
 def alert_error(e):
     if not isinstance(e, wa.WahaError):
+        from . import teks_wa  # teks_wa mengimpor modul ini
         alert(f"⚠️ Finn Finn error: {type(e).__name__}: {str(e)[:120]}",
-              teks_wa=f"⚠️ Gufinn mengalami gangguan ({type(e).__name__}).")
+              teks_wa=teks_wa.laporan_gagal(type(e).__name__))
 
 
 def terminal(e):

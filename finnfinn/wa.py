@@ -135,11 +135,19 @@ def wait_idle():
     _jobs.join()
 
 
-def _worker_error(label, e):
+def _worker_error(label, e, diterima_at=None):
+    """diterima_at = detik unix pesan masuk; peringatannya menyebut jam itu, bukan id WAHA."""
     log.error("%s gagal: %s", label, type(e).__name__)
     if not isinstance(e, WahaError):
-        from . import report
-        report.alert(f"⚠️ Gufinn: {label} gagal diproses ({type(e).__name__}).")
+        from . import report, teks_wa
+        nama = type(e).__name__
+        if diterima_at:
+            teks = teks_wa.pesan_gagal(datetime.fromtimestamp(diterima_at, config.WIB), nama)
+        elif label == "tautan masuk web":
+            teks = teks_wa.TAUTAN_GAGAL
+        else:
+            teks = None
+        report.alert(f"⚠️ Gufinn: {label} gagal diproses ({nama}).", teks_wa=teks)
 
 
 def _run_jobs():
@@ -180,7 +188,7 @@ def _drain_inbox():
         except Exception as e:
             # Pesan yang gagal ditafsirkan tidak boleh menghalangi pesan sesudahnya.
             con.execute("DELETE FROM wa_inbox WHERE id=?", (row["id"],))
-            _worker_error("pesan WhatsApp " + row["pesan_id"], e)
+            _worker_error("pesan WhatsApp " + row["pesan_id"], e, row["diterima_at"])
 
 
 # ---------- membaca payload GOWS ----------
