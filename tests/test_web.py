@@ -23,8 +23,9 @@ class WebTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         db.init(os.path.join(cls.tmp.name, "t.db"))
-        cls.saved = {k: getattr(config, k) for k in ("BOT_TOKEN", "OWNER_IDS", "FIRST_OWNER", "DEV_NO_AUTH", "GUFINN_ACCESS_HASH", "GUFINN_ORIGIN")}
+        cls.saved = {k: getattr(config, k) for k in ("BOT_TOKEN", "OWNER_IDS", "FIRST_OWNER", "DEV_NO_AUTH", "TELEGRAM_ENABLED", "GUFINN_ACCESS_HASH", "GUFINN_ORIGIN")}
         config.BOT_TOKEN, config.OWNER_IDS, config.FIRST_OWNER, config.DEV_NO_AUTH = TOKEN, {OWNER}, OWNER, False
+        config.TELEGRAM_ENABLED = True
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
         cls.srv.daemon_threads = True
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -46,6 +47,26 @@ class WebTest(unittest.TestCase):
         for t in ("transactions", "guests", "categories"):
             db.connect().execute("DELETE FROM " + t)
         db.seed()
+
+    def test_telegram_mati(self):
+        token = config.BOT_TOKEN
+        config.TELEGRAM_ENABLED = False
+        try:
+            con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            con.request("GET", "/")
+            r = con.getresponse()
+            r.read()
+            self.assertEqual((r.status, r.getheader("Location")), (302, "/gufinn"))
+            con.request("GET", "/api/me", headers={"Authorization": self.owner})
+            self.assertEqual(con.getresponse().status, 401)
+            con.close()
+            config.TELEGRAM_ENABLED, config.BOT_TOKEN = True, ""  # kunci kosong tidak boleh bisa dipakai memalsukan login
+            con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            con.request("GET", "/api/me", headers={"Authorization": "tma " + build({"id": OWNER, "first_name": "X"}, token="")})
+            self.assertEqual(con.getresponse().status, 401)
+            con.close()
+        finally:
+            config.TELEGRAM_ENABLED, config.BOT_TOKEN = True, token
 
     def req(self, method, path, body=None, auth=None, host=None, raw=None, xff=None, cookie=None, origin=None):
         con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

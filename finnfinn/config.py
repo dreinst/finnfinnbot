@@ -2,6 +2,8 @@ import os
 from zoneinfo import ZoneInfo
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+# Gufinn berjalan lewat web dan WhatsApp. Jalur Telegram (bot, Mini App, laporan) mati kecuali dinyalakan sengaja.
+TELEGRAM_ENABLED = os.environ.get("TELEGRAM_ENABLED", "0") == "1"
 _owners = [int(x) for x in os.environ.get("OWNER_IDS", "").split(",") if x.strip()]
 OWNER_IDS = set(_owners)
 FIRST_OWNER = _owners[0] if _owners else None

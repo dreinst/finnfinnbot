@@ -167,6 +167,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in HEADERS.items():
+            self.send_header(k, v)
+        self.end_headers()
+
     def _json(self, code, obj, *, cookie=None):
         self._send(code, json.dumps(obj).encode(), "application/json", "no-store", cookie=cookie)
 
@@ -252,7 +261,8 @@ class Handler(BaseHTTPRequestHandler):
         """Authenticated Telegram user dict, or None after the 401/429 response was sent."""
         auth = self.headers.get("Authorization", "")
         if auth.startswith("tma ") and auth[4:].strip():
-            u = validate_init_data(auth[4:].strip(), config.BOT_TOKEN)
+            # Tanpa cek ini, BOT_TOKEN kosong membuat tanda tangan initData bisa dipalsukan.
+            u = validate_init_data(auth[4:].strip(), config.BOT_TOKEN) if config.TELEGRAM_ENABLED and config.BOT_TOKEN else None
         elif not auth and (token_hash := self._web_cookie_hash()) and db.web_session_valid(token_hash):
             if self.command not in ("GET", "HEAD") and not self._same_origin():
                 self._json(403, {"error": "Permintaan harus berasal dari Gufinn."})
@@ -458,7 +468,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/healthz":
             self._healthz()
         elif path == "/":
-            self._static("index.html")
+            if config.TELEGRAM_ENABLED:
+                self._static("index.html")
+            else:
+                self._redirect("/gufinn")
         elif path in ("/gufinn-test", "/gufinn-test/"):
             if time.time() >= config.GUFINN_TEST_UNTIL:
                 return self._json(404, {"error": "Akses testing telah ditutup."})

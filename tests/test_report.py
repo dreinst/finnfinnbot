@@ -22,13 +22,24 @@ class ReportTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         db.init(os.path.join(self.tmp.name, "t.db"))
         self.saved = (config.OWNER_IDS, config.FIRST_OWNER, config.DB_PATH, tg.tg_send, report.HARIAN_AT, report._alert_at)
+        self.telegram, config.TELEGRAM_ENABLED = config.TELEGRAM_ENABLED, True
         config.OWNER_IDS, config.FIRST_OWNER, config.DB_PATH = {1, 2}, 1, db._path
         report.HARIAN_AT, report._alert_at = "23:00", None
         self.sent = []
         tg.tg_send = lambda chat_id, text, parse_mode="HTML", buttons=None: self.sent.append((chat_id, text)) or {"result": {"message_id": 1}}
 
+    def test_telegram_mati_hanya_cadangan(self):
+        config.TELEGRAM_ENABLED = False
+        db.guest_upsert(9)
+        db.guest_set_remind(9, True)
+        jobs = report.due(datetime(2026, 5, 31, 23, 45, tzinfo=WIB))  # Minggu sekaligus akhir bulan
+        self.assertEqual([j[0] for j in jobs], ["backup"])
+        report.alert("uji")
+        self.assertEqual(self.sent, [])
+
     def tearDown(self):
         config.OWNER_IDS, config.FIRST_OWNER, config.DB_PATH, tg.tg_send, report.HARIAN_AT, report._alert_at = self.saved
+        config.TELEGRAM_ENABLED = self.telegram
         db.close()
         self.tmp.cleanup()
 

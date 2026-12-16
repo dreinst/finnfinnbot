@@ -12,7 +12,7 @@ log = logging.getLogger("finnfinn")
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if not config.BOT_TOKEN:
+    if config.TELEGRAM_ENABLED and not config.BOT_TOKEN:
         log.error("BOT_TOKEN kosong — isi lewat environment")
         sys.exit(1)
     if config.DEV_NO_AUTH:
@@ -23,8 +23,13 @@ def main():
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    threads = [threading.Thread(target=t, args=(stop,), daemon=True, name=n)
-               for n, t in (("report", report.loop), ("web", web.serve), ("bot", bot.poll_forever), ("push", push.loop))]
+    jobs = [("report", report.loop), ("web", web.serve), ("push", push.loop)]
+    if config.TELEGRAM_ENABLED:
+        jobs.append(("bot", bot.poll_forever))
+    else:
+        bot.poll_status = "mati"
+        log.info("Telegram dimatikan, hanya web yang berjalan")
+    threads = [threading.Thread(target=t, args=(stop,), daemon=True, name=n) for n, t in jobs]
     for t in threads:
         t.start()
     log.info("scheduler tz=Asia/Jakarta")

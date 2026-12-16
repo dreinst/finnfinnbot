@@ -40,6 +40,7 @@ class BotTest(unittest.TestCase):
         self.saved = (config.OWNER_IDS, config.FIRST_OWNER, config.OCR_ENABLED, tg.tg_send, tg.tg_edit, tg.tg_answer_cb,
                       tg.tg_get_file, tg.tg_send_document, ocr.run, report._alert_at)
         config.OWNER_IDS, config.FIRST_OWNER, config.OCR_ENABLED, report._alert_at = {OWNER}, OWNER, True, None
+        self.telegram, config.TELEGRAM_ENABLED = config.TELEGRAM_ENABLED, True
         self.sent, self.edited, self.answered, self.files, self.n = [], [], [], [], 100
         tg.tg_send = self.send
         tg.tg_edit = lambda chat_id, msg_id, text=None, buttons=None, parse_mode="HTML": self.edited.append((chat_id, msg_id, text, buttons))
@@ -52,6 +53,7 @@ class BotTest(unittest.TestCase):
     def tearDown(self):
         (config.OWNER_IDS, config.FIRST_OWNER, config.OCR_ENABLED, tg.tg_send, tg.tg_edit, tg.tg_answer_cb,
          tg.tg_get_file, tg.tg_send_document, ocr.run, report._alert_at) = self.saved
+        config.TELEGRAM_ENABLED = self.telegram
         db.close()
         self.tmp.cleanup()
 

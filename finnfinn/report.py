@@ -52,7 +52,7 @@ def ikon(kategori):
 def alert(text):
     """DM the first owner, at most once per 10 min (shared by the poll loop, the ticker and the watchdog)."""
     global _alert_at
-    if not config.FIRST_OWNER or (_alert_at and time.monotonic() - _alert_at < 600):
+    if not config.TELEGRAM_ENABLED or not config.FIRST_OWNER or (_alert_at and time.monotonic() - _alert_at < 600):
         return
     _alert_at = time.monotonic()
     try:
@@ -273,13 +273,13 @@ def _windowed(d, tz):
 def due(now):
     """→ [(kind, period_key, fn)] due at the WIB datetime `now`, including catch-up windows."""
     today, hhmm, jobs = now.date(), now.strftime("%H:%M"), []
-    if hhmm >= HARIAN_AT:
+    if config.TELEGRAM_ENABLED and hhmm >= HARIAN_AT:
         if config.OWNER_IDS:
             jobs.append(("harian", today.isoformat(), lambda: send_owners(build_harian(today))))
         jobs += [("pengingat", f"{today}:{g}", lambda g=g: _remind(g)) for g in db.guests_to_remind()]
     if hhmm >= "23:30":
         jobs.append(("backup", today.isoformat(), lambda: backup(today)))
-    if config.OWNER_IDS:
+    if config.TELEGRAM_ENABLED and config.OWNER_IDS:
         for n in range(4):
             jobs += [(k, key, fn) for k, key, fn, at in _windowed(today - timedelta(n), now.tzinfo) if at <= now < at + WINDOW]
     return jobs
