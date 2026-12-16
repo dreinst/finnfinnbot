@@ -114,18 +114,39 @@ def _nilai(words):
     return total + group + cur
 
 
+PENGALI = {"ribu": 1000, "seribu": 1000, "juta": 1_000_000, "sejuta": 1_000_000, "miliar": 1_000_000_000}
+
+
+def _pisah(run):
+    """Pengali di satu bilangan selalu mengecil. "... ribu dua ribu" berarti dua angka, dipecah sesudah pengali pertama."""
+    bagian, awal, akhir, nilai = [], 0, 0, None
+    i = 0
+    while i < len(run):
+        n = PENGALI.get(run[i].lower())
+        if n:
+            if nilai and n >= nilai:
+                bagian.append(run[awal:akhir])
+                awal, nilai = akhir, None
+                i = akhir
+                continue
+            akhir, nilai = i + 1, n
+        i += 1
+    return bagian + [run[awal:]]
+
+
 def angka_dari_kata(text):
     """"kopi dua puluh lima ribu" → "kopi 25000". Kata bilangan di luar rangkaian dibiarkan."""
     parts = WORD.findall(text)
     out, run = [], []
 
     def flush():
-        if run:
-            words = [p.lower() for p in run if p.strip() and p.isalpha()]
+        for bagian in _pisah(run) if run else ():
+            words = [p.lower() for p in bagian if p.strip() and p.isalpha()]
             numeral = any(w in SATUAN or w in ("seratus", "seribu", "sejuta") for w in words)
             value = _nilai(words) if numeral else None  # "20 ribu" sudah dibaca parse; "ribu" sendirian dibiarkan
-            out.append(str(value) if value is not None else "".join(run))
-            run.clear()
+            spasi = "".join(bagian[:next((i for i, p in enumerate(bagian) if p.strip()), 0)])
+            out.append(spasi + str(value) if value is not None else "".join(bagian))
+        run.clear()
 
     for part in parts:
         if part.isalpha() and part.lower() in KATA:

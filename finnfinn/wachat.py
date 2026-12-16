@@ -149,7 +149,10 @@ def hari_ini():
 
 def kartu(d, judul="", baru="", tambahan=()):
     dengar = d["bukti"][:200] if d["sumber"] == "suara" else ""
-    return tw.kartu(d, hari_ini(), judul=judul, baru=baru, peringatan=[t for t in tambahan if t], dengar=dengar,
+    if baru:  # kartu sesudah diubah: cek ulang terhadap riwayat. Nominal ketikan sendiri tidak dianggap dari suara.
+        cek = {**d, "sumber": "teks"} if baru == "nominal" else d
+        tambahan = [*tambahan, *tw.peringatan_nominal(cek, hari_ini(), transkrip=d["bukti"])]
+    return tw.kartu(d, hari_ini(), judul=judul, baru=baru, peringatan=tambahan, dengar=dengar,
                     jumlah_draf=len(db.list_drafts()))
 
 
@@ -189,13 +192,13 @@ def draf_dari_teks(pesan, teks, sumber="teks", tambahan=(), bukti=None):
     if p["ambiguous"]:
         jumlah = jumlah * 1000
         tambahan.append(tw.dibaca_ribuan(p["jumlah"], jumlah))
-    if p["multiple"]:
-        tambahan.append("⚠️ Ada lebih dari satu angka, aku pakai yang pertama.")
     k, s = (p["kategori"], p["subkategori"]) if p["kategori"] and _leaf_ok(p["jenis"], p["kategori"], p["subkategori"]) else ("", "")
     fields = {"jenis": p["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": p["catatan"],
               "tanggal": p["tanggal"], "waktu": t.strftime("%H:%M") if p["tanggal"] == t.date().isoformat() else "",
               "dompet": dompet}
-    buat_draf(pesan, fields, sumber, teks if bukti is None else bukti, tambahan)
+    asli = teks if bukti is None else bukti
+    tambahan += tw.peringatan_nominal({**fields, "sumber": sumber}, t.date(), rest, asli)
+    buat_draf(pesan, fields, sumber, asli, tambahan)
     return True
 
 
@@ -575,6 +578,7 @@ def _draf_foto(pesan, lines):
     fields = {"jenis": r["jenis"], "jumlah": jumlah, "kategori": k, "subkategori": s, "catatan": catatan[:80],
               "tanggal": r["tanggal"], "dompet": dompet,
               "waktu": r["waktu"] or (t.strftime("%H:%M") if r["tanggal"] == t.date().isoformat() else "")}
+    tambahan += tw.peringatan_nominal({**fields, "sumber": "struk"}, hari_ini())
     buat_draf(pesan, fields, "struk", pesan.get("teks") or "", tambahan)
 
 

@@ -4,9 +4,11 @@ dan tidak mengubah data.
 Aturan teks: satu informasi per baris, sasaran paling banyak 34 karakter terlihat, perintah ditulis *tebal*.
 """
 import calendar
+import re
+import statistics
 from datetime import date, timedelta
 
-from . import db, report
+from . import db, parse, report
 
 BULAN = report.BULAN
 BULAN_FULL = report.BULAN_FULL
@@ -139,6 +141,53 @@ def _total_bulan(jenis, d, hari_ini):
     awal, akhir = _bulan_dari(d, hari_ini)
     masuk, keluar = report.sums(awal.isoformat(), akhir.isoformat())[:2]
     return masuk if jenis == "masuk" else keluar
+
+
+# ---------- peringatan nominal ----------
+
+GABUNGAN = re.compile(r"\b\d{4,}\s*(?:ribu|rb|juta|jt)\b", re.I)  # "3088 ribu": dua angka yang terdengar jadi satu
+
+
+def _angka(n):
+    return f"{n:,}".replace(",", ".")
+
+
+def _untuk_ubah(n):
+    """Bentuk pendek untuk perintah *ubah*, hanya kalau terbaca kembali sama persis."""
+    pendek = report.short(n)
+    baca = parse.parse_amount(pendek)
+    return pendek if baca and baca["jumlah"] == n else _angka(n)
+
+
+def peringatan_nominal(d, hari_ini, teks_angka="", transkrip=None):
+    """Baris peringatan untuk nominal yang patut dicek. Hanya teks; tidak menghalangi *ok*."""
+    n = d["jumlah"]
+    if not n:
+        return []
+    lines, saran = [], ""
+    angka = parse.semua_angka(teks_angka or "")
+    if len(angka) > 1:
+        sebut = [_angka(v) for v in angka[:3]]
+        lines.append(f"⚠️ Ada {len(angka)} angka: {', '.join(sebut[:-1])} dan {sebut[-1]}. Kupakai *{rp(n)}*.")
+        lain = next((v for v in angka if v >= 1000 and v != n), None)
+        if lain:
+            saran = f"Kalau salah, balas *ubah {_untuk_ubah(lain)}*. Yang satu lagi kirim sebagai catatan baru."
+    riwayat = db.jumlah_sejenis(d["jenis"], d["kategori"], d["subkategori"], (hari_ini - timedelta(90)).isoformat(),
+                                hari_ini.isoformat()) if d["kategori"] else []
+    median = statistics.median(riwayat) if len(riwayat) >= 3 else None
+    biasa = (round(median / 1000) * 1000 or int(median)) if median else None
+    suara = d["sumber"] == "suara"
+    gabungan = suara and bool(GABUNGAN.search(transkrip or ""))
+    if median:
+        # nominal jauh di bawah kebiasaan hanya dicurigai dari suara ("tiga ribu delapan puluh delapan")
+        if n >= 10 * median or (suara and n * 10 <= median) or gabungan:
+            lines.append(f"⚠️ *{rp(n)}* untuk {nama_leaf(d['kategori'], d['subkategori'])}? Biasanya sekitar {rp(biasa)}.")
+    elif suara and (n >= 1_000_000 or gabungan):
+        lines.append("⚠️ Nominal dari suara cukup besar. Cek lagi sebelum *ok*.")
+    if lines:
+        lines.append(saran or (f"Kalau salah, balas *ubah {_untuk_ubah(biasa)}*." if biasa
+                               else "Kalau salah, balas *ubah* dan nominalnya."))
+    return lines
 
 
 # ---------- kartu draf ----------

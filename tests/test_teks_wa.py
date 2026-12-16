@@ -1,7 +1,29 @@
 """Teks chat WhatsApp: alias dompet, peringatan nominal, catatan, daftar kategori, laporan."""
+import itertools
+import unittest
+import unittest.mock
+from datetime import timedelta
+
 from finnfinn import db, stt, wachat
 
 from .test_wachat import ChatBase
+from .wa_bantu import event
+
+_ids = itertools.count(1)
+
+
+class SuaraBase(ChatBase):
+    def voice(self, teks):
+        self.waha.files["gufinn/suara.oga"] = b"OggS"
+        with unittest.mock.patch.object(stt, "run", return_value={"teks": teks, "detik": 6}):
+            self.post_event(event(f"S{next(_ids):05d}", "", message={"audioMessage": {"seconds": 6, "PTT": True}},
+                                  hasMedia=True, media={"url": "http://localhost:3000/api/files/gufinn/suara.oga",
+                                                        "mimetype": "audio/ogg"}))
+
+    def riwayat(self, jumlah, kategori="Makanan & Minuman", sub="Makan di luar", n=4, **lain):
+        for i in range(n):
+            db.add_tx({"jenis": "keluar", "jumlah": jumlah, "kategori": kategori, "subkategori": sub,
+                       "tanggal": (wachat.hari_ini() - timedelta(i + 1)).isoformat(), **lain})
 
 
 class DompetTest(ChatBase):
@@ -29,3 +51,50 @@ class DompetTest(ChatBase):
         db.add_tx({"jenis": "keluar", "jumlah": 1000, "kategori": "Lainnya", "subkategori": "Umum",
                    "tanggal": "2026-12-01", "dompet": "gopay"})
         self.assertEqual(wachat.cari_dompet("kopi 5rb gope")[0], "gopay")
+
+
+class AngkaGabunganTest(unittest.TestCase):
+    def test_pengali_berulang_dipecah(self):
+        for ucapan, hasil in (("dua puluh lima ribu dua ribu", "25000 2000"),
+                              ("satu juta dua ratus ribu", "1200000"),
+                              ("kopi seribu dua ribu", "kopi 1000 2000")):
+            self.assertEqual(stt.angka_dari_kata(ucapan), hasil)
+
+
+class PeringatanTest(SuaraBase):
+    def setUp(self):
+        super().setUp()
+        self.riwayat(47000)
+
+    def kartu(self, ucapan):
+        self.voice(ucapan)
+        return self.last()
+
+    def test_lima_bentuk_transkrip(self):
+        self.assertNotIn("⚠️", self.kartu("kopi tiga puluh delapan ribu"))
+        for ucapan in ("kopi 30 delapan ribu", "kopi tiga puluh 8 ribu"):
+            self.assertIn("⚠️ Ada 2 angka: 30 dan 8.000. Kupakai *Rp 8.000*.\nKalau salah, balas *ubah 47rb*.",
+                          self.kartu(ucapan))
+        self.assertIn("⚠️ *Rp 3.088.000* untuk Makan di luar? Biasanya sekitar Rp 47.000.\nKalau salah, balas *ubah 47rb*.",
+                      self.kartu("kopi 3088 ribu"))
+        self.assertIn("⚠️ *Rp 3.088* untuk Makan di luar?", self.kartu("kopi tiga ribu delapan puluh delapan"))
+        self.assertIn("⚠️ Ada 2 angka: 25.000 dan 2.000. Kupakai *Rp 25.000*.",
+                      self.kartu("kopi dua puluh lima ribu dua ribu"))
+
+    def test_tanpa_riwayat_nominal_besar_dari_suara(self):
+        kartu = self.kartu("bensin dua juta")
+        self.assertIn("⚠️ Nominal dari suara cukup besar. Cek lagi sebelum *ok*.\nKalau salah, balas *ubah* dan nominalnya.", kartu)
+
+    def test_teks_janggal_dan_biasa(self):
+        self.riwayat(150000, "Transportasi", "BBM")
+        self.say("bensin 9jt")
+        self.assertIn("⚠️ *Rp 9.000.000* untuk BBM? Biasanya sekitar Rp 150.000.\nKalau salah, balas *ubah 150rb*.", self.last())
+        self.say("ok")  # peringatan tidak menghalangi
+        self.assertIn("*Tersimpan*", self.last())
+        self.say("kopi 38rb")
+        self.assertNotIn("⚠️", self.last())
+
+    def test_ubah_nominal_menghapus_peringatan(self):
+        self.voice("kopi 3088 ribu")
+        self.say("ubah 47rb")
+        self.assertNotIn("⚠️", self.last())

@@ -66,6 +66,13 @@ def parse_amount(text):
     return None
 
 
+def semua_angka(text):
+    """Semua nominal yang tertulis, urut kemunculan, tanpa tanggal."""
+    s = " ".join(text.split())
+    s = _blank(s, [m.span() for m in DATE_RE.finditer(s) if 1 <= int(m[1]) <= 31 and 1 <= int(m[2]) <= 12])
+    return [_value(m[3], m[4], m[5]) for m in AMOUNT_RE.finditer(s)]
+
+
 def guess_jenis(text):
     return "masuk" if re.search(r"^\s*\+\s*\d", text) or MASUK_RE.search(text) else "keluar"
 
