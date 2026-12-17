@@ -419,11 +419,14 @@ def clean_trash():
     connect().execute("DELETE FROM transactions WHERE deleted_at < datetime('now','-30 days')")
 
 
-def wallet_totals():
+def wallet_totals(hari="9999-12-31"):
+    """Per dompet: total bersih sampai `hari`, rencana = bersih transaksi bertanggal sesudahnya (tidak masuk total)."""
+    bersih = "CASE WHEN jenis='masuk' THEN jumlah ELSE -jumlah END"
     return [dict(r) for r in connect().execute(
-        "SELECT dompet, SUM(CASE WHEN jenis='masuk' THEN jumlah ELSE -jumlah END) AS total, COUNT(*) AS n "
+        f"SELECT dompet, SUM(CASE WHEN tanggal <= ? THEN {bersih} ELSE 0 END) AS total, COUNT(*) AS n, "
+        f"SUM(CASE WHEN tanggal > ? THEN {bersih} ELSE 0 END) AS rencana "
         "FROM transactions WHERE user_id=? AND deleted_at IS NULL GROUP BY dompet ORDER BY dompet COLLATE NOCASE",
-        (uid(),))]
+        (hari, hari, uid()))]
 
 
 # ---------- sesi web dan tautan masuk (sebelum ada pengguna aktif, jadi id pengguna diberikan langsung) ----------

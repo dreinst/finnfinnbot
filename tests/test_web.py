@@ -278,7 +278,7 @@ class WebTest(unittest.TestCase):
     def test_restore_keeps_wallet_and_excludes_trash_from_totals(self):
         st, tx, _ = self.req("POST", "/api/tx", body={**TX, "dompet": "GoPay"}, auth=self.owner)
         self.assertEqual(st, 201)
-        self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1], [{"dompet": "GoPay", "total": -35000, "n": 1}])
+        self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1], [{"dompet": "GoPay", "total": -35000, "n": 1, "rencana": 0}])
         self.assertEqual(self.req("DELETE", f"/api/tx/{tx['id']}", auth=self.owner)[0], 200)
         self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1], [])
         self.assertEqual(self.req("GET", "/api/trash", auth=self.owner)[1][0]["id"], tx["id"])
@@ -287,6 +287,21 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.req("POST", route, auth=self.owner)[0], 200)
         self.assertEqual(self.req("POST", route, auth=self.owner)[0], 404)
         self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1][0]["total"], -35000)
+
+    def test_proyeksi_api_and_wallets_split_planned(self):
+        from datetime import datetime, timedelta
+        today = datetime.now(config.WIB).date()
+        later = (today + timedelta(days=400)).isoformat()
+        self.assertEqual(self.req("POST", "/api/tx", body={**TX, "dompet": "BCA", "tanggal": today.isoformat()}, auth=self.owner)[0], 201)
+        self.assertEqual(self.req("POST", "/api/tx", body={**TX, "dompet": "BCA", "jumlah": 90000, "tanggal": later},
+                                  auth=self.owner)[0], 201)
+        self.assertEqual(self.req("GET", "/api/wallets", auth=self.owner)[1],
+                         [{"dompet": "BCA", "total": -35000, "n": 2, "rencana": -90000}])
+        st, r, _ = self.req("GET", f"/api/proyeksi?hari={today.isoformat()}", auth=self.owner)
+        self.assertEqual((st, r["status"], r["hari_data"], r["keluar"]), (200, "kurang" if r["sisa_hari"] else "selesai", 1, 35000))
+        self.assertEqual(self.req("GET", "/api/proyeksi", auth=self.owner)[1]["hari"], today.isoformat())
+        self.assertEqual(self.req("GET", "/api/proyeksi?hari=2026-02-30", auth=self.owner)[0], 400)
+        self.assertEqual(self.req("GET", "/api/proyeksi?hari=2026-12-17")[0], 401)
 
     def test_demo_page_expires_without_opening_private_api(self):
         with unittest.mock.patch.object(config, "GUFINN_TEST_UNTIL", 4_000_000_000):

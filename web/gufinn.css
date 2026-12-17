@@ -226,6 +226,7 @@ dialog::backdrop { background: #0009; backdrop-filter: blur(3px); }
 .bar.current { background: var(--lime); }
 .bar.plan { border: 1px dashed var(--muted); border-bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 5px, #ffffff14 5px 9px); border-radius: 5px 5px 0 0; }
 .bar.plan + .bar { border-radius: 0 0 2px 2px; }
+.plan-tag { display: inline-block; margin-left: 4px; padding: 0 7px; border: 1px dashed var(--muted); border-radius: 999px; font-size: 11px; line-height: 17px; color: var(--text); }
 .basis { padding-top: 10px; border-top: 1px solid var(--line); }
 .toast { position: fixed; z-index: 10; bottom: 86px; left: 50%; transform: translateX(-50%); margin: 0; padding: 10px 16px; background: var(--text); color: var(--base); width: max-content; max-width: calc(100% - 36px); border-radius: 14px; }
 @media (max-width: 390px) {

@@ -91,8 +91,8 @@ export class DemoStore {
       for (const tx of this.data.entries) {
         if (tx.deleted_at) continue;
         const dompet = tx.dompet || '';
-        const wallet = totals.get(dompet) || { dompet, total: 0, n: 0 };
-        wallet.total += tx.jenis === 'masuk' ? tx.jumlah : -tx.jumlah;
+        const wallet = totals.get(dompet) || { dompet, total: 0, n: 0, rencana: 0 };
+        wallet[tx.tanggal > this.today ? 'rencana' : 'total'] += tx.jenis === 'masuk' ? tx.jumlah : -tx.jumlah;
         wallet.n++;
         totals.set(dompet, wallet);
       }

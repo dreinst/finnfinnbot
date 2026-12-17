@@ -465,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "hari harus YYYY-MM-DD"})
             return self._json(200, proyeksi.ringkasan(hari))
         if path == "/api/wallets" and method == "GET":
-            return self._json(200, db.wallet_totals())
+            return self._json(200, db.wallet_totals(datetime.now(config.WIB).date().isoformat()))
         if path == "/api/trash" and method == "GET":
             return self._json(200, db.list_trash())
         if method == "POST" and (restore := re.fullmatch(r"/api/trash/([0-9]{1,19})/restore", path)):

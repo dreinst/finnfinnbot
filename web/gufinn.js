@@ -96,9 +96,10 @@ dialog.addEventListener('close', () => {
 });
 
 function row(tx) {
+  const plan = tx.tanggal > localDate() ? ` <span class="plan-tag">rencana ${esc(humanDate(tx.tanggal).replace(/ \d{4}$/, ''))}</span>` : '';
   return `<li class="row-item"><button type="button" class="row-button spread" data-tx="${tx.id}">
     <span class="compact"><strong>${esc(tx.catatan || tx.subkategori)}</strong>
-      <small>${esc([tx.kategori, tx.dompet, tx.waktu].filter(Boolean).join(' · '))}</small></span>
+      <small>${esc([tx.kategori, tx.dompet, tx.waktu].filter(Boolean).join(' · '))}${plan}</small></span>
     <span class="value ${tx.jenis === 'masuk' ? 'income' : ''}">${signed(net(tx))}</span></button></li>`;
 }
 function items(list, empty = 'Belum ada catatan.') {
@@ -178,10 +179,10 @@ function monthInput() {
   return `<label>Periode<input id="month" type="month" value="${esc(state.month)}"></label>`;
 }
 function wallets(data) {
-  return `<div class="stack">${heading('Dompet', 'Jumlah bersih dari semua transaksi tercatat, tanpa saldo awal.')}
+  return `<div class="stack">${heading('Dompet', 'Jumlah bersih transaksi sampai hari ini, tanpa saldo awal. Transaksi rencana belum dihitung.')}
     <a class="card spread" href="#piutang"><strong>Piutang</strong><span class="muted">Lihat rincian ›</span></a>
     ${data.length ? `<section class="card grid">${data.map((w) => `<div class="spread"><div class="compact">
-    <h3>${esc(w.dompet || 'Belum dipilih')}</h3><small>${w.n} transaksi</small></div>
+    <h3>${esc(w.dompet || 'Belum dipilih')}</h3><small>${w.n} transaksi${w.rencana ? ` · rencana ${signed(w.rencana)}` : ''}</small></div>
     <strong class="value ${w.total > 0 ? 'income' : ''}">${signed(w.total)}</strong></div>`).join('')}</section>`
     : '<p class="card muted">Nama dompet akan muncul setelah dipakai untuk mencatat.</p>'}</div>`;
 }
