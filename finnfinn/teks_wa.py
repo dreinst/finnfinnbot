@@ -703,7 +703,7 @@ def tautan_masuk(tautan, sampai, kode=None):
                           f"Berlaku 10 menit (sampai {jam}), sekali pakai.", "Kalau kamu tidak meminta, abaikan pesan ini."])
     # Aplikasi dari Layar Utama iPhone tidak ikut masuk lewat tautan (tautan terbuka di Safari), jadi kodenya diketik di sana.
     return "\n".join(["🔐 *Tautan masuk Gufinn*", tautan, "", "Buka, lalu tekan *Masuk ke Gufinn*.", "",
-                      "Buka Gufinn dari ikon di Layar Utama? Ketik kode ini di layar masuk:", f"*{kode}*", "",
+                      "Buka Gufinn dari ikon di Layar Utama? Ketik nomor WhatsApp ini dan kode berikut di layar masuk:", f"*{kode}*", "",
                       f"Berlaku 10 menit (sampai {jam}). Tautan dan kode masing-masing sekali pakai.",
                       "Kalau kamu tidak meminta, abaikan pesan ini."])
 

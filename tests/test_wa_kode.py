@@ -5,6 +5,7 @@ import hashlib
 import io
 import logging
 import re
+import sqlite3
 import time
 import unittest.mock
 from pathlib import Path
@@ -15,6 +16,7 @@ from finnfinn import teks_wa as tw
 from .wa_bantu import ORIGIN, OWNER, WaBase, event
 
 NA, NB = "6281111111111", "6282222222222"
+ASING = "0899 9999 9999"  # tidak terdaftar
 KODE = re.compile(r"\*(\d{4}) (\d{4})\*")
 TAUTAN = re.compile(re.escape(ORIGIN) + r"/gufinn/masuk\?t=([A-Za-z0-9_-]{43})(?=\s|$)")
 
@@ -50,11 +52,16 @@ class KodeMasukTest(WaBase):
     def kode(self, u):
         return "".join(KODE.search(self.minta(u)).groups())
 
-    def masuk(self, kode, ip="10.9.0.1", origin=ORIGIN, **headers):
+    def masuk(self, kode, u=db.PEMILIK, ip="10.9.0.1", origin=ORIGIN, nomor=Ellipsis, **headers):
+        """Isi form kode: nomor orang u (bentuk 08…, seperti yang diketik orang) kecuali nomor diberikan."""
         if origin is not None:
             headers["Origin"] = origin
         headers["X-Forwarded-For"] = ip
-        return self.http("POST", "/api/web/wa-kode", body={"kode": kode}, headers=headers)
+        nomor = "0" + self.nomor[u][2:] if nomor is Ellipsis else nomor
+        return self.http("POST", "/api/web/wa-kode", body={"nomor": nomor, "kode": kode}, headers=headers)
+
+    def salah(self, kode):
+        return f"{(int(kode) + 1) % 10 ** 8:08d}"
 
     def nama(self, headers):
         cookie = headers["Set-Cookie"].split(";", 1)[0]
@@ -88,7 +95,7 @@ class KodeMasukTest(WaBase):
         self.assertEqual((st, body["pesan"]), (200, web.WA_LINK_REPLY))
         wa.wait_idle()
         teks = [m["text"] for m in self.waha.sent if m["chatId"] == NB + "@c.us"][-1]
-        st, _, headers = self.masuk("".join(KODE.search(teks).groups()))
+        st, _, headers = self.masuk("".join(KODE.search(teks).groups()), u=self.B)
         self.assertEqual(st, 200)
         self.assertEqual(self.nama(headers), "Budi")
 
@@ -105,13 +112,16 @@ class KodeMasukTest(WaBase):
 
     def test_kode_a_hanya_memberi_sesi_a(self):
         ka, kb = self.kode(self.A), self.kode(self.B)
-        st, _, ha = self.masuk(kb, ip="10.9.0.2")
-        st2, _, hb = self.masuk(ka, ip="10.9.0.3")
+        # Kode B dengan nomor A (atau nomor lain) tidak memberi sesi siapa pun.
+        self.assertEqual(self.masuk(kb, u=self.A, ip="10.9.0.5")[:2], (401, {"error": web.KODE_SALAH}))
+        self.assertEqual(self.masuk(kb, u=db.PEMILIK, ip="10.9.0.6")[:2], (401, {"error": web.KODE_SALAH}))
+        st, _, ha = self.masuk(kb, u=self.B, ip="10.9.0.2")
+        st2, _, hb = self.masuk(ka, u=self.A, ip="10.9.0.3")
         self.assertEqual((st, st2), (200, 200))
         self.assertEqual((self.nama(ha), self.nama(hb)), ("Budi", "Ani"))
         # Sudah terpakai: tidak memberi sesi kepada siapa pun lagi.
-        for k in (ka, kb):
-            self.assertEqual(self.masuk(k, ip="10.9.0.4")[:2], (401, {"error": web.KODE_SALAH}))
+        for k, u in ((ka, self.A), (kb, self.B)):
+            self.assertEqual(self.masuk(k, u=u, ip="10.9.0.4")[:2], (401, {"error": web.KODE_SALAH}))
 
     def test_kode_aktif_tidak_pernah_kembar_antar_orang(self):
         angka = iter([12345678, 12345678, 87654321])
@@ -134,13 +144,13 @@ class KodeMasukTest(WaBase):
     def test_kode_baru_membatalkan_yang_lama(self):
         lama = self.kode(self.A)
         baru = self.kode(self.A)
-        self.assertEqual(self.masuk(lama, ip="10.9.2.1")[0], 401)
-        self.assertEqual(self.masuk(baru, ip="10.9.2.2")[0], 200)
+        self.assertEqual(self.masuk(lama, u=self.A, ip="10.9.2.1")[0], 401)
+        self.assertEqual(self.masuk(baru, u=self.A, ip="10.9.2.2")[0], 200)
 
     def test_kode_orang_lain_tidak_ikut_batal(self):
         ka = self.kode(self.A)
         self.kode(self.B)
-        self.assertEqual(self.masuk(ka)[0], 200)
+        self.assertEqual(self.masuk(ka, u=self.A)[0], 200)
 
     def test_batas_minta_kode_per_orang(self):
         for _ in range(kode_masuk.BATAS_MINTA):
@@ -156,8 +166,8 @@ class KodeMasukTest(WaBase):
 
     def test_tebakan_berulang_terkunci_per_ip(self):
         kode = self.kode(db.PEMILIK)
-        salah = f"{(int(kode) + 1) % 10 ** 8:08d}"
-        hasil = [self.masuk(salah, ip="10.9.3.1")[0] for _ in range(web.KODE_BATAS_IP)]
+        # Tebakan ke nomor lain supaya kode pemilik tidak hangus: yang diuji di sini hanya batas IP.
+        hasil = [self.masuk(self.salah(kode), ip="10.9.3.1", nomor=ASING)[0] for _ in range(web.KODE_BATAS_IP)]
         self.assertEqual(hasil, [401] * web.KODE_BATAS_IP)
         status, body, headers = self.masuk(kode, ip="10.9.3.1")  # kode benar pun ditolak dari IP yang terkunci
         self.assertEqual(status, 429)
@@ -165,13 +175,51 @@ class KodeMasukTest(WaBase):
         self.assertIsNone(self.baris()[0]["used_at"])  # kode tidak dipakai oleh permintaan yang ditolak
         self.assertEqual(self.masuk(kode, ip="10.9.3.2")[0], 200)
 
-    def test_tebakan_dari_banyak_ip_terkunci_global(self):
+    def test_tebakan_dari_banyak_ip_tidak_menutup_kode_orang_lain(self):
+        """Dulu batas global 30 per 15 menit ikut menghitung kode benar, jadi 30 tebakan mengunci semua orang."""
+        kp, ka = self.kode(db.PEMILIK), self.kode(self.A)
+        hasil = [self.masuk(self.salah(kp), ip=f"10.8.{i // 250}.{i % 250}")[0] for i in range(30)]
+        hasil += [self.masuk(self.salah(ka), ip=f"10.8.1.{i}", nomor=ASING)[0] for i in range(30)]
+        self.assertEqual(hasil, [401] * 60)
+        st, _, headers = self.masuk(ka, u=self.A, ip="10.7.0.1")
+        self.assertEqual(st, 200)
+        self.assertEqual(self.nama(headers), "Ani")
+
+    def test_kode_hangus_sesudah_lima_tebakan_salah(self):
         kode = self.kode(db.PEMILIK)
-        salah = f"{(int(kode) + 1) % 10 ** 8:08d}"
-        hasil = [self.masuk(salah, ip=f"10.8.{i // 250}.{i % 250}")[0] for i in range(web.KODE_BATAS_SEMUA)]
-        self.assertEqual(hasil, [401] * web.KODE_BATAS_SEMUA)
-        self.assertEqual(self.masuk(kode, ip="10.7.0.1")[0], 429)
-        self.assertIsNone(self.baris()[0]["used_at"])
+        hasil = [self.masuk(self.salah(kode), ip=f"10.6.0.{i}")[:2] for i in range(kode_masuk.GAGAL_MAKS)]
+        self.assertEqual(hasil, [(401, {"error": web.KODE_SALAH})] * kode_masuk.GAGAL_MAKS)
+        # Kode yang benar pun ditolak sesudahnya, dengan pesan yang sama.
+        self.assertEqual(self.masuk(kode, ip="10.6.1.1")[:2], (401, {"error": web.KODE_SALAH}))
+        (row,) = self.baris()
+        self.assertEqual((row["gagal"], row["used_at"]), (kode_masuk.GAGAL_MAKS, None))
+        # Kode baru untuk orang yang sama berjalan lagi.
+        self.assertEqual(self.masuk(self.kode(db.PEMILIK), ip="10.6.1.2")[0], 200)
+
+    def test_kode_benar_dan_salah_format_tidak_memakan_jatah(self):
+        kode = self.kode(self.A)
+        for i in range(kode_masuk.GAGAL_MAKS - 1):
+            self.masuk(self.salah(kode), u=self.A, ip=f"10.6.2.{i}")
+        for i, x in enumerate(("12ab", "", "1234567", None)):
+            self.assertEqual(self.masuk(x, u=self.A, ip=f"10.6.3.{i}")[0], 401)
+        self.assertEqual(self.baris()[0]["gagal"], kode_masuk.GAGAL_MAKS - 1)
+        self.assertEqual(self.masuk(kode, u=self.A, ip="10.6.4.1")[0], 200)
+        self.assertEqual(self.baris()[0]["gagal"], kode_masuk.GAGAL_MAKS - 1)
+
+    def test_nomor_tak_terdaftar_nonaktif_atau_tanpa_kode_jawabannya_sama(self):
+        kode = self.kode(self.A)
+        self.kode(self.B)
+        orang.set_aktif(self.B, False)
+        hasil = [self.masuk(kode, ip="10.5.0.1", nomor=ASING)[:2],
+                 self.masuk(kode, ip="10.5.0.2", nomor="0822 2222 2222")[:2],  # nonaktif
+                 self.masuk(kode, ip="10.5.0.3")[:2]]  # pemilik, belum minta kode
+        self.assertEqual(hasil, [(401, {"error": web.KODE_SALAH})] * 3)
+        self.assertEqual(self.masuk(kode, u=self.A, ip="10.5.0.4")[0], 200)
+        # Bentuk nomor yang tidak masuk akal ditolak sebelum kode diperiksa (tidak membuka siapa yang terdaftar).
+        for nomor in ("", "abc", None, 81234, "1" * 41):
+            st, body, _ = self.masuk("12345678", ip="10.5.1.1", nomor=nomor)
+            self.assertEqual(st, 400)
+            self.assertIn("nomor WhatsApp", body["error"])
 
     def test_batas_lepas_sesudah_15_menit(self):
         with unittest.mock.patch.object(web, "time") as jam:
@@ -179,22 +227,35 @@ class KodeMasukTest(WaBase):
             jam.time.side_effect = time.time
             kode = self.kode(db.PEMILIK)
             for _ in range(web.KODE_BATAS_IP):
-                self.masuk("99999999", ip="10.9.4.1")
+                self.masuk("99999999", ip="10.9.4.1", nomor=ASING)
             self.assertEqual(self.masuk(kode, ip="10.9.4.1")[0], 429)
             jam.monotonic.return_value = 5900.0
             self.assertEqual(self.masuk(kode, ip="10.9.4.1")[0], 200)
 
-    def test_perbandingan_waktu_konstan_tanpa_berhenti_di_yang_cocok(self):
-        kode = [self.kode(u) for u in (self.A, self.B, db.PEMILIK)]
+    def test_kolom_gagal_ditambahkan_ke_database_lama(self):
+        path = str(Path(self.tmp.name) / "lama.db")
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE wa_login_kode (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, kode_hash TEXT NOT NULL, "
+                    "dibuat_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER)")
+        con.execute("INSERT INTO wa_login_kode (user_id, kode_hash, dibuat_at, expires_at) VALUES (1, 'x', 1, 2)")
+        con.commit()
+        con.close()
+        db.init(path)
+        self.assertEqual(self.baris()[0]["gagal"], 0)
+
+    def test_satu_perbandingan_waktu_konstan_apa_pun_nomornya(self):
+        kode = [self.kode(u) for u in (self.A, self.B)]
         asli = kode_masuk.hmac.compare_digest
-        panggilan = []
-        with unittest.mock.patch.object(kode_masuk.hmac, "compare_digest",
-                                        side_effect=lambda a, b: panggilan.append(1) or asli(a, b)):
-            self.assertEqual(kode_masuk.pakai(kode[0]), self.A)
-        self.assertEqual(len(panggilan), 3)  # semua kode aktif dibandingkan, walau yang pertama sudah cocok
+        for uid, k, harap in ((self.A, kode[0], self.A), (self.A, kode[1], None), (None, kode[0], None),
+                              (db.PEMILIK, kode[0], None), (self.B, "salah", None)):
+            panggilan = []
+            with unittest.mock.patch.object(kode_masuk.hmac, "compare_digest",
+                                            side_effect=lambda a, b: panggilan.append(1) or asli(a, b)):
+                self.assertEqual(kode_masuk.pakai(uid, k), harap)
+            self.assertEqual(len(panggilan), 1, (uid, k))  # nomor terdaftar atau tidak: langkahnya sama
         with unittest.mock.patch.object(kode_masuk.hmac, "compare_digest", return_value=False) as cd:
-            self.assertIsNone(kode_masuk.pakai(kode[1]))
-        self.assertEqual(cd.call_count, 2)  # tanpa ==: hasil hanya ditentukan compare_digest
+            self.assertIsNone(kode_masuk.pakai(self.B, kode[1]))
+        self.assertEqual(cd.call_count, 1)  # tanpa ==: hasil hanya ditentukan compare_digest
 
     def test_origin_jenis_isi_dan_get(self):
         kode = self.kode(db.PEMILIK)
@@ -207,12 +268,12 @@ class KodeMasukTest(WaBase):
     def test_orang_nonaktif_kodenya_ditolak(self):
         kode = self.kode(self.A)
         orang.set_aktif(self.A, False)
-        self.assertEqual(self.masuk(kode)[:2], (401, {"error": web.KODE_SALAH}))
+        self.assertEqual(self.masuk(kode, u=self.A)[:2], (401, {"error": web.KODE_SALAH}))
 
     def test_dua_puluh_serentak_hanya_satu_yang_masuk(self):
         kode = self.kode(self.A)
         with concurrent.futures.ThreadPoolExecutor(20) as pool:
-            hasil = list(pool.map(lambda i: self.masuk(kode, ip=f"10.9.5.{i}")[0], range(20)))
+            hasil = list(pool.map(lambda i: self.masuk(kode, u=self.A, ip=f"10.9.5.{i}")[0], range(20)))
         self.assertEqual(sorted(hasil), [200] + [401] * 19)
 
     def test_tanpa_kunci_akses(self):
@@ -233,11 +294,11 @@ class KodeMasukTest(WaBase):
         try:
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
                 kode = self.kode(self.A)
-                self.masuk("00000001")
-                self.masuk(kode)
-                self.masuk(kode)
-                for _ in range(web.KODE_BATAS_SEMUA):
-                    self.masuk(kode, ip="10.9.6.1")
+                self.masuk("00000001", u=self.A)
+                self.masuk(kode, u=self.A)
+                self.masuk(kode, u=self.A)
+                for _ in range(web.KODE_BATAS_IP + 1):
+                    self.masuk(kode, u=self.A, ip="10.9.6.1")
         finally:
             logging.root.removeHandler(tampung)
             logging.root.setLevel(level)

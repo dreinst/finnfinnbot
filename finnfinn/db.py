@@ -172,7 +172,8 @@ MULTI_SCHEMA = [
   kode_hash  TEXT NOT NULL,
   dibuat_at  INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  used_at    INTEGER
+  used_at    INTEGER,
+  gagal      INTEGER NOT NULL DEFAULT 0
 )""",
     "CREATE INDEX IF NOT EXISTS idx_wa_login_kode_user ON wa_login_kode (user_id, dibuat_at)",
     """CREATE TABLE IF NOT EXISTS notifikasi (
@@ -342,6 +343,8 @@ def _migrasi_banyak_orang(con):
     """Idempoten, di dalam transaksi init. Tidak menghapus data; kode HEAD tetap bisa membuka hasilnya."""
     for stmt in MULTI_SCHEMA:
         con.execute(stmt)
+    if "gagal" not in _kolom(con, "wa_login_kode"):  # tebakan salah per kode, lihat kode_masuk.pakai
+        con.execute("ALTER TABLE wa_login_kode ADD COLUMN gagal INTEGER NOT NULL DEFAULT 0")
     con.execute("INSERT OR IGNORE INTO users (id, nama, nomor, peran) VALUES (?, 'Pemilik', NULL, 'pemilik')", (PEMILIK,))
     for tabel in DIMILIKI:
         if "user_id" not in _kolom(con, tabel):

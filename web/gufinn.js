@@ -807,6 +807,8 @@ $('wa-form').onsubmit = async (e) => {
     button.disabled = false;
   }
 };
+// Nomor yang baru diketik untuk minta tautan juga dipakai di form kode, supaya tidak perlu diketik dua kali.
+$('wa-form').elements.nomor.oninput = (e) => { $('kode-form').elements.nomor.value = e.target.value; };
 $('kode-form').onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target;
@@ -814,7 +816,7 @@ $('kode-form').onsubmit = async (e) => {
   button.disabled = true;
   $('kode-error').hidden = true;
   try {
-    await api('POST', '/api/web/wa-kode', { kode: form.elements.kode.value.trim() });
+    await api('POST', '/api/web/wa-kode', { nomor: form.elements.nomor.value.trim(), kode: form.elements.kode.value.trim() });
     form.reset();
     await enter();
   } catch (error) {
