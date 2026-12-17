@@ -307,7 +307,11 @@ class LaporanTest(ChatBase):
                    "dompet": dompet})
 
     def test_minggu_ini_dibanding_rentang_yang_sama(self):
-        for tanggal, jumlah in (("2026-12-07", 100000), ("2026-12-09", 179000), ("2026-12-12", 900000),
+        self.tx("2026-12-07", 100000)
+        # pengguna baru (data pembanding baru 3 hari): tanpa perbandingan
+        self.assertNotIn("minggu lalu", teks_wa.mingguan(date(2026, 12, 14), date(2026, 12, 16)))
+        self.tx("2026-11-20", 50000)
+        for tanggal, jumlah in ( ("2026-12-09", 179000), ("2026-12-12", 900000),
                                 ("2026-12-14", 37000), ("2026-12-16", 239000)):
             self.tx(tanggal, jumlah)
         teks = teks_wa.mingguan(date(2026, 12, 14), date(2026, 12, 16))
@@ -327,9 +331,11 @@ class LaporanTest(ChatBase):
         self.tx("2026-12-15", 1_505_000)
         self.tx("2026-12-01", 9_500_000, "masuk", "Gaji", "Umum", "BCA")
         teks = teks_wa.bulanan(2026, 12, date(2026, 12, 16))
+        # bulan berjalan: tanpa "Sisa" mentah; perbandingan disembunyikan karena data pembanding (1-16 Nov) baru 7 hari
         self.assertIn("🗓 *Desember 2026, sampai tgl 16*\nMasuk Rp 9.500.000\nKeluar *Rp 2.000.000*\n"
-                      "Sisa Rp 7.500.000 (79% dari masuk)\nRata-rata keluar Rp 125.000 per hari\n"
-                      "100% lebih boros dari 1-16 Nov", teks)
+                      "Rata-rata keluar Rp 125.000 per hari\n", teks)
+        self.assertNotIn("lebih boros", teks)
+        self.assertIn("*Perkiraan akhir bulan*\nBelum cukup data (baru 5 hari)\nSisa tercatat Rp 7.500.000", teks)
         self.assertIn("15-16", teks)
         self.assertNotIn("22-28", teks)
         self.assertIn("*Keluar per dompet*\n💳 tanpa dompet Rp 1.505.000\nGoPay Rp 495.000", teks)
@@ -350,7 +356,11 @@ class LaporanTest(ChatBase):
         db.meta_set("budget_bulanan", "6000000")
         teks = teks_wa.harian(date(2026, 12, 16))
         self.assertIn("🌙 *Laporan Rabu, 16 Des*\nKeluar *Rp 203.000* · 1 catatan", teks)
-        self.assertIn("🎯 Anggaran sisa Rp 5.797.000\nKira-kira Rp 362.000 per hari, 16 hari lagi", teks)
+        # laporan terjadwal (23.00): hari ini sudah lewat, sisa 15 hari mulai besok
+        self.assertIn("🎯 Anggaran sisa Rp 5.797.000\nKira-kira Rp 386.000 per hari, 15 hari lagi", teks)
+        pagi = teks_wa.harian(date(2026, 12, 16), 8)
+        self.assertIn("Kira-kira Rp 362.000 per hari, 16 hari lagi termasuk hari ini", pagi)
+        self.assertIn("15 hari lagi\n", teks_wa.harian(date(2026, 12, 16), 20))
         db.meta_set("budget_bulanan", "100000")
         self.assertIn("🎯 Anggaran lewat Rp 103.000", teks_wa.harian(date(2026, 12, 16)))
         self.assertIn("Hari ini belum ada catatan.", teks_wa.harian(date(2026, 12, 19)))
@@ -421,4 +431,4 @@ class BentukPesanTest(ChatBase):
         self.say("ok")
         bulan = teks_wa.BULAN_FULL[wachat.hari_ini().month - 1]
         self.assertIn(f"Rp 7.500.000 masuk · 💼 Gaji\n💳 BCA · ", self.last())
-        self.assertIn(f"{bulan} masuk *Rp 7.500.000*\n{bulan} keluar Rp 0\nSisa Rp 7.500.000", self.last())
+        self.assertIn(f"{bulan} masuk *Rp 7.500.000*\n{bulan} keluar Rp 0\nSisa tercatat Rp 7.500.000", self.last())

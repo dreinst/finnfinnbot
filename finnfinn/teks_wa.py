@@ -9,7 +9,7 @@ import re
 import statistics
 from datetime import date, timedelta
 
-from . import db, parse, report, stt
+from . import db, parse, proyeksi, report, stt
 
 BULAN = report.BULAN
 BULAN_FULL = report.BULAN_FULL
@@ -111,9 +111,28 @@ def banding(frm, to, satuan="bulan", penuh=False):
     return report.sums(a.isoformat(), b.isoformat())[1]
 
 
-def kalimat_banding(keluar, lalu, nama):
-    """"" kalau tidak ada pembanding."""
-    if not lalu:
+def kalimat_periode_lalu(keluar, frm, to, nama, satuan="bulan", penuh=False):
+    a, b = rentang_lalu(frm, to, satuan, penuh)
+    return kalimat_banding(keluar, report.sums(a.isoformat(), b.isoformat())[1], nama, a, b)
+
+
+BANDING_MIN_HARI = 14
+BANDING_RASIO = 3
+
+
+def boleh_banding(frm, to):
+    """Periode pembanding frm..to layak dipakai: tercatat sejak awalnya dan pengguna sudah punya minimal
+    BANDING_MIN_HARI hari data sampai akhir periode itu."""
+    pertama = db.tanggal_pertama(to.isoformat())
+    return bool(pertama) and pertama <= frm.isoformat() and (to - date.fromisoformat(pertama)).days + 1 >= BANDING_MIN_HARI
+
+
+def kalimat_banding(keluar, lalu, nama, frm=None, to=None):
+    """"" kalau tidak ada pembanding, pembandingnya belum layak (frm..to), atau selisihnya tidak wajar (lebih dari
+    BANDING_RASIO kali lipat, biasanya karena belanja besar sekali): persentasenya menyesatkan."""
+    if not lalu or not keluar or (frm and not boleh_banding(frm, to)):
+        return ""
+    if not 1 / BANDING_RASIO <= keluar / lalu <= BANDING_RASIO:
         return ""
     pct = round((keluar - lalu) * 100 / lalu)
     if abs(pct) < 5:
@@ -126,16 +145,24 @@ def banding_bulan(hari, keluar):
     frm = hari.replace(day=1)
     a, b = rentang_lalu(frm, hari)
     nama = (f"1 {BULAN[a.month - 1]}" if b.day == 1 else f"1-{b.day} {BULAN[a.month - 1]}")
-    return kalimat_banding(keluar, banding(frm, hari), nama)
+    return kalimat_periode_lalu(keluar, frm, hari, nama)
 
 
-def anggaran(hari):
-    """→ (anggaran, terpakai, sisa, hari_tersisa termasuk hari ini), atau None kalau anggaran belum diatur."""
+HARI_INI_SAMPAI_JAM = 12
+
+
+def anggaran(hari, jam=None):
+    """→ (anggaran, terpakai, sisa, hari_tersisa), atau None kalau anggaran belum diatur. Hari ini ikut dihitung
+    sebagai hari tersisa hanya kalau masih pagi (jam < HARI_INI_SAMPAI_JAM); laporan malam dan terjadwal (jam None)
+    menghitung mulai besok, jadi tanggal terakhir bulan malam hari bernilai 0."""
     total = report.budget_bulanan()
     if not total:
         return None
     terpakai = report.sums(hari.replace(day=1).isoformat(), hari.isoformat())[1]
-    return total, terpakai, total - terpakai, calendar.monthrange(hari.year, hari.month)[1] - hari.day + 1
+    sisa_hari = calendar.monthrange(hari.year, hari.month)[1] - hari.day
+    if jam is not None and jam < HARI_INI_SAMPAI_JAM:
+        sisa_hari += 1
+    return total, terpakai, total - terpakai, sisa_hari
 
 
 def _baris_anggaran(hari, label):
@@ -357,8 +384,8 @@ def tersimpan(tx, hari_ini):
     awal = hari_ini.replace(day=1)
     masuk_bulan, keluar_bulan = report.sums(awal.isoformat(), hari_ini.isoformat())[:2]
     if tx["jenis"] == "masuk":
-        lines += [f"{bulan} masuk *{rp(masuk_bulan)}*", f"{bulan} keluar {rp(keluar_bulan)}",
-                  f"Sisa {rp(masuk_bulan - keluar_bulan)}"]
+        label, r = _sisa_bersama(hari_ini)
+        lines += [f"{bulan} masuk *{rp(masuk_bulan)}*", f"{bulan} keluar {rp(keluar_bulan)}", f"{label} {rp(r['sisa'])}"]
     else:
         hari = report.sums(hari_ini.isoformat(), hari_ini.isoformat())[1]
         lines += [f"Hari ini keluar *{rp(hari)}*", f"{bulan} keluar *{rp(keluar_bulan)}*"]
@@ -691,10 +718,19 @@ def _besar_awal(s):
     return s[:1].upper() + s[1:]
 
 
+def _pendek(n):
+    """Label batang: 320rb, 1,2jt, 125jt, 1,3M (bukan 1250,8jt)."""
+    if n >= 1_000_000_000:
+        return f"{n / 1_000_000_000:.1f}".rstrip("0").rstrip(".").replace(".", ",") + "M"
+    if n >= 100_000_000:
+        return f"{round(n / 1_000_000)}jt"
+    return report.short(n)
+
+
 def _batang(judul, rows, lebar=3):
     """Blok monospace; [(label, nilai)] dengan nilai terbesar mendapat lima ▇."""
     top = max(v for _, v in rows)
-    angka = [report.short(v) for _, v in rows]
+    angka = [_pendek(v) for _, v in rows]
     w = max(map(len, angka))
     lines = [f"{label:<{lebar}} {'▇' * max(1, round(v * 5 / top)) if v else '':<5}  {a:>{w}}"
              for (label, v), a in zip(rows, angka)]
@@ -708,9 +744,15 @@ def _per_kategori(cat):
     return agg
 
 
+def _persen(v, total):
+    """Bagian dari total; yang di bawah setengah persen ditulis <1%, bukan 0%."""
+    p = round(v * 100 / total)
+    return f"{p}%" if p or not v else "<1%"
+
+
 def _baris_kategori(cat, keluar, top=None):
     urut = sorted(_per_kategori(cat).items(), key=lambda kv: -kv[1])[:top]
-    return [f"{ikon(k)} {k} {rp(v)} ({round(v * 100 / keluar)}%)" for k, v in urut]
+    return [f"{ikon(k)} {k} {rp(v)} ({_persen(v, keluar)})" for k, v in urut]
 
 
 def _baris_sisa(masuk, keluar):
@@ -718,7 +760,8 @@ def _baris_sisa(masuk, keluar):
     return f"Sisa {rp(masuk - keluar)}{persen}"
 
 
-def harian(day):
+def harian(day, jam=None):
+    """jam: jam WIB saat diminta lewat chat; laporan terjadwal (23.00) tanpa jam."""
     masuk, keluar, cat, _ = report.sums(day.isoformat(), day.isoformat())
     lines = [f"🌙 *Laporan {HARI_PANJANG[day.weekday()]}, {day.day} {BULAN[day.month - 1]}*"]
     if not masuk and not keluar:
@@ -742,10 +785,11 @@ def harian(day):
     banding_ = banding_bulan(day, bulan_keluar)
     if banding_:
         lines.append(_besar_awal(banding_))
-    a = anggaran(day)
+    a = anggaran(day, jam)
     lines += _baris_anggaran(day, "Anggaran sisa")
-    if a and a[2] > 0:
-        lines.append(f"Kira-kira {rp(a[2] // a[3] // 1000 * 1000)} per hari, {a[3]} hari lagi")
+    if a and a[2] > 0 and a[3]:
+        lines.append(f"Kira-kira {rp(a[2] // a[3] // 1000 * 1000)} per hari, {a[3]} hari lagi"
+                     + (" termasuk hari ini" if jam is not None and jam < HARI_INI_SAMPAI_JAM else ""))
     minggu = report.sums((day - timedelta(day.weekday())).isoformat(), day.isoformat())[1]
     lines.append(f"Minggu ini keluar {rp(minggu)}")
     n = len(db.list_drafts())
@@ -795,7 +839,7 @@ def mingguan(senin, sampai, terjadwal=False):
     lalu, cat_lalu = report.sums(a.isoformat(), b.isoformat())[1:3]
     hari = HARI[0] if sampai == senin else f"{HARI[0]}-{HARI[sampai.weekday()]}"
     nama = "minggu sebelumnya" if terjadwal else f"{hari} minggu lalu"
-    banding_ = kalimat_banding(keluar, lalu, nama)
+    banding_ = kalimat_banding(keluar, lalu, nama, a, b)
     if banding_:
         lines.append(f"{_besar_awal(banding_)} ({rp(lalu)})")
     if keluar:
@@ -825,6 +869,39 @@ def _per_dompet(frm, to):
     return lines
 
 
+def _sisa_bersama(hari):
+    """→ (label, nilai) sisa bulan ini dari definisi bersama, sama dengan Beranda web."""
+    r = proyeksi.ringkasan(hari)
+    if r["status"] == "selesai":
+        return "Sisa akhir bulan", r
+    return ("Sisa tercatat" if r["estimasi"] is None else "Perkiraan sisa"), r
+
+
+def _baris_perkiraan(hari):
+    """Bagian perkiraan akhir bulan untuk *bulan ini*: angka dan dasarnya sama dengan kartu proyeksi di web."""
+    label, r = _sisa_bersama(hari)
+    if not r["hari_data"]:
+        return []
+    lines = ["", "*Perkiraan akhir bulan*"]
+    if r["masuk_rencana"]:
+        lines.append(f"Rencana masuk +{rp(r['masuk_rencana'])}")
+    if r["keluar_rencana"]:
+        lines.append(f"Rencana keluar −{rp(r['keluar_rencana'])}")
+    if r["status"] == "selesai":
+        return lines + ["Bulan ini berakhir hari ini.", f"{label} *{rp(r['sisa'])}*"]
+    if r["status"] == "kurang":
+        n = r["hari_data"] if r["hari_data"] < proyeksi.MIN_HARI else r["hari_tercatat"]
+        return lines + [f"Belum cukup data (baru {n} hari)", f"{label} {rp(r['sisa'])}",
+                        f"belum dikurangi {r['sisa_hari']} hari lagi"]
+    lines += [f"{label} *{rp(r['sisa'])}*", f"Dasar {rp(r['rata_harian'])}/hari x {r['sisa_hari']} hari",
+              f"dari {r['hari_sampel']} hari, tanpa belanja besar"]
+    if r["belanja_besar"]:
+        lines.append(f"Belanja besar tidak dirata-rata: {len(r['belanja_besar'])}")
+    if r["status"] == "kasar":
+        lines.append("_perkiraan kasar_")
+    return lines
+
+
 def bulanan(year, month, hari_ini=None):
     """Tanpa hari_ini: laporan terjadwal satu bulan penuh. Dengan hari_ini: bulan berjalan sampai hari itu."""
     awal = date(year, month, 1)
@@ -833,16 +910,19 @@ def bulanan(year, month, hari_ini=None):
     masuk, keluar, cat, day = report.sums(awal.isoformat(), sampai.isoformat())
     nama = BULAN_FULL[month - 1]
     lines = [f"🗓 *{nama} {year}, sampai tgl {sampai.day}*" if hari_ini else f"🗓 *Laporan bulanan, {nama} {year}*"]
+    # bulan berjalan: sisa memakai definisi bersama (proyeksi.py), bukan masuk dikurangi keluar sampai hari ini
+    berjalan = bool(hari_ini) and sampai == hari_ini
     if not masuk and not keluar:
         lalu = awal - timedelta(1)
         lines.append(f"Belum ada catatan {'bulan ini' if hari_ini else f'di {nama}'}.")
         lines += _ringkas_lalu(lalu.replace(day=1), lalu, f"{BULAN_FULL[lalu.month - 1]} {lalu.year}")
         lines += _baris_anggaran(sampai, "Anggaran") if hari_ini else []
+        lines += _baris_perkiraan(sampai) if berjalan else []
         return "\n".join(lines + ["", AJAKAN_CATAT])
     if masuk:
         lines.append(f"Masuk {rp(masuk)}")
     lines.append(f"Keluar *{rp(keluar)}*")
-    if masuk:
+    if masuk and not berjalan:
         lines.append(_baris_sisa(masuk, keluar))
     lines.append(f"Rata-rata keluar {rp(keluar // sampai.day)} per hari")
     a, b = rentang_lalu(awal, sampai, penuh=not hari_ini)
@@ -850,10 +930,11 @@ def bulanan(year, month, hari_ini=None):
         lalu_nama = f"1 {BULAN[a.month - 1]}" if b.day == 1 else f"1-{b.day} {BULAN[a.month - 1]}"
     else:
         lalu_nama = BULAN_FULL[a.month - 1]
-    banding_ = kalimat_banding(keluar, report.sums(a.isoformat(), b.isoformat())[1], lalu_nama)
+    banding_ = kalimat_banding(keluar, report.sums(a.isoformat(), b.isoformat())[1], lalu_nama, a, b)
     if banding_:
         lines.append(_besar_awal(banding_))
     lines += _baris_anggaran(sampai, "Anggaran sisa")
+    lines += _baris_perkiraan(sampai) if berjalan else []
     if not keluar:
         return "\n".join(lines)
     minggu = []
@@ -863,7 +944,7 @@ def bulanan(year, month, hari_ini=None):
         minggu.append((f"{mulai}-{ujung}" if ujung > mulai else str(mulai), total))
     lines += ["", _batang("Keluar per minggu", minggu, 6), "", "*5 terbesar*"]
     lines += [f"{i}. {label_kategori_pendek(r['kategori'], r['subkategori'])} {rp(r['total'])} "
-              f"({round(r['total'] * 100 / keluar)}%)" for i, r in enumerate(cat[:5], 1)]
+              f"({_persen(r['total'], keluar)})" for i, r in enumerate(cat[:5], 1)]
     boros = max(day.items(), key=lambda kv: kv[1])
     d = date.fromisoformat(boros[0])
     lines.append(f"🔥 Hari paling boros: {HARI[d.weekday()]}, {d.day} {BULAN[d.month - 1]} ({rp(boros[1])})")
@@ -886,8 +967,7 @@ def tahunan(year):
         lines.append(_baris_sisa(masuk, keluar))
     if aktif:
         lines.append(f"Rata-rata keluar {rp(keluar // len(aktif))} per bulan")
-    lalu = banding(date(year, 1, 1), date(year, 12, 31), "tahun")
-    banding_ = kalimat_banding(keluar, lalu, str(year - 1))
+    banding_ = kalimat_periode_lalu(keluar, date(year, 1, 1), date(year, 12, 31), str(year - 1), "tahun")
     if banding_:
         lines.append(_besar_awal(banding_))
     if aktif:

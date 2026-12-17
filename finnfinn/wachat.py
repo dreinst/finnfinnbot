@@ -513,7 +513,8 @@ def cmd_urungkan(pesan, _arg):
 
 
 def cmd_laporan(pesan, _arg):
-    balas(pesan, tw.harian(hari_ini()))
+    sekarang = wib()
+    balas(pesan, tw.harian(sekarang.date(), sekarang.hour))
 
 
 def cmd_minggu(pesan, _arg):
