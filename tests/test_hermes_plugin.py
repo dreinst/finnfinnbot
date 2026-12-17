@@ -1,4 +1,4 @@
-"""Plugin Hermes (Tanya Finn) membaca database yang sama, jadi wajib menghormati Sampah."""
+"""Plugin Hermes (Tanya Gufinn) membaca database yang sama, jadi wajib menghormati Sampah."""
 import importlib.util
 import json
 import os

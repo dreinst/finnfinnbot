@@ -690,7 +690,8 @@ function privacy() {
     <div class="compact"><h3>Catatan</h3><p class="muted">${own}</p></div>
     <div class="compact"><h3>Foto struk</h3><p class="muted">Dibaca di perangkatmu. Gufinn menyimpan catatannya saja.</p></div>
     ${demo ? '' : `<div class="compact"><h3>Pesan dan foto WhatsApp</h3><p class="muted">Tetap ada di chatmu. Gufinn menyimpan teks bukti selama draf masih ada dan membaca foto tanpa menyimpan salinannya.</p></div>
-    <div class="compact"><h3>Suara WhatsApp</h3><p class="muted">Diubah jadi teks di server.</p></div>`}
+    <div class="compact"><h3>Suara WhatsApp</h3><p class="muted">Diubah jadi teks di server.</p></div>
+    <div class="compact"><h3>AI Gufinn</h3><p class="muted">Saat kamu bertanya, pesan dan catatan terkait dikirim ke Kimi. Maksimal 8 pesan disimpan sebagai konteks. Setelah 2 jam konteks tidak dipakai lagi. Ketik chat baru untuk menghapusnya.</p></div>`}
     ${demo ? '' : '<div class="compact"><h3>Cadangan</h3><p class="muted">Dicadangkan setiap hari. Server menyimpan 14 cadangan terbaru.</p></div>'}
     <div class="compact"><h3>Statistik penggunaan</h3><p class="muted">Mati.</p></div>
     </section><button type="button" class="secondary" data-whatsapp>Koneksi WhatsApp</button>
