@@ -7,6 +7,11 @@ let ready = null;
 const loading = supported() && !/^\/gufinn-test\/?$/.test(location.pathname)
   ? registration().then((reg) => (ready = reg)).catch(() => null) : Promise.resolve(null);
 
+// Safari biasa di iPhone/iPad (bukan dari ikon Layar Utama): push tidak tersedia di sana sama sekali.
+const iosBrowser = () => (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+  !(navigator.standalone || matchMedia('(display-mode: standalone)').matches);
+
 // Kunci publik VAPID (base64url, base64 biasa juga diterima) → byte mentah untuk applicationServerKey.
 function keyBytes(text) {
   const b64 = text.trim().replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
@@ -46,6 +51,14 @@ async function preferences(api, notify) {
 export function openNotifications({ open, api, notify, demo }) {
   open('Notifikasi', `<div class="card grid">
     <p>Terima kabar pemasukan, piutang jatuh tempo, dan draf yang menunggu.</p>
+    <div id="push-ios" class="grid" hidden>
+      <p>Di iPhone, notifikasi hanya jalan kalau Gufinn dibuka dari ikonnya di Layar Utama.</p>
+      <ol class="steps">
+        <li>Di Safari, ketuk tombol <strong>Bagikan</strong> (kotak dengan panah ke atas).</li>
+        <li>Pilih <strong>Tambah ke Layar Utama</strong>, lalu ketuk <strong>Tambah</strong>.</li>
+        <li>Buka Gufinn dari ikon itu, masuk pakai kode dari WhatsApp, lalu aktifkan notifikasi di sini.</li>
+      </ol>
+    </div>
     <p id="push-status" class="muted" role="status"></p>
     <button id="push-enable" class="primary" type="button" hidden>Aktifkan di perangkat ini</button>
     <button id="push-test" class="secondary" type="button" hidden>Kirim notifikasi uji</button>
@@ -60,6 +73,10 @@ export function openNotifications({ open, api, notify, demo }) {
     return;
   }
   preferences(api, notify);
+  if (iosBrowser()) {
+    document.getElementById('push-ios').hidden = false;
+    return;
+  }
   if (!supported()) {
     status.textContent = 'Push belum tersedia di peramban ini. Di iPhone, tambahkan Gufinn ke Layar Utama lalu buka dari ikonnya.';
     return;
