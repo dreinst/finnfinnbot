@@ -232,3 +232,15 @@ class KunciMatiDiWebTest(WaBase):
         self.assertEqual(self.http("GET", "/api/push/key", headers=sesi)[:2], (200, {"key": ""}))
         body = {"endpoint": ENDPOINT, "keys": {"p256dh": P256DH, "auth": AUTH}}
         self.assertEqual(self.http("POST", "/api/push/device", body, sesi)[:2], (503, {"error": "Notifikasi belum tersedia."}))
+
+
+class IkonLayarUtamaTest(WaBase):
+    def test_apple_touch_icon_180(self):
+        st, halaman, _ = self.http("GET", "/gufinn")
+        self.assertEqual(st, 200)
+        self.assertIn(b'<link rel="apple-touch-icon" sizes="180x180" href="/static/gufinn-icon-180.png">', halaman)
+        st, png, headers = self.http("GET", "/static/gufinn-icon-180.png")
+        self.assertEqual((st, headers["Content-Type"]), (200, "image/png"))
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        lebar, tinggi = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        self.assertEqual((lebar, tinggi), (180, 180))
