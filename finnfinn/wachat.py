@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta
 from functools import partial
 
-from . import belajar, config, db, ocr, orang, parse, stt, wa
+from . import belajar, config, db, kode_masuk, ocr, orang, parse, stt, wa
 from . import teks_wa as tw
 
 log = logging.getLogger("finnfinn.wachat")
@@ -531,11 +531,14 @@ LINK_SECONDS = 600
 
 
 def _teks_tautan_masuk():
-    """Buat token acak 32 byte. Simpan hash saja selama 10 menit."""
+    """Buat token acak 32 byte dan kode 8 angka untuk orang aktif. Simpan hash saja selama 10 menit."""
+    kode = kode_masuk.buat(db.uid())
+    if kode is None:  # batas minta per orang: tautan juga tidak dibuat
+        return tw.MASUK_TERLALU_SERING
     token = secrets.token_urlsafe(32)
     db.save_wa_login(hashlib.sha256(token.encode()).hexdigest(), int(time.time()) + LINK_SECONDS)
     link = f"{config.GUFINN_ORIGIN}/gufinn/masuk?t={token}"
-    return tw.tautan_masuk(link, wib() + timedelta(seconds=LINK_SECONDS))
+    return tw.tautan_masuk(link, wib() + timedelta(seconds=LINK_SECONDS), kode_masuk.tampil(kode))
 
 
 def kirim_tautan_masuk(nomor):

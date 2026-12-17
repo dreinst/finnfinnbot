@@ -8,7 +8,7 @@
   <meta name="robots" content="noindex,nofollow">
   <title>Gufinn</title>
   <link rel="manifest" href="/static/gufinn.webmanifest">
-  <link rel="apple-touch-icon" href="/static/gufinn-icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/gufinn-icon-180.png">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="/static/gufinn.css?v=__V__">
   <script type="module" src="/static/gufinn.js?v=__V__"></script>
@@ -17,11 +17,17 @@
   <main id="login" class="login shell">
     <a href="/gufinn" class="wordmark">gufinn<span>.</span></a>
     <h1>Uangmu, rapi dalam satu chat.</h1>
-    <p class="muted">Masuk lewat WhatsApp. Gufinn mengirim tautan masuk ke nomormu.</p>
+    <p class="muted">Masuk lewat WhatsApp. Gufinn mengirim tautan dan kode masuk ke nomormu.</p>
     <form id="wa-form" class="card grid">
       <label>Nomor WhatsApp <input name="nomor" type="tel" inputmode="tel" autocomplete="tel" placeholder="0812 3456 7890" required maxlength="40"></label>
       <button class="primary" type="submit">Kirim tautan masuk</button>
       <p class="message" id="wa-status" role="status" hidden></p>
+    </form>
+    <form id="kode-form" class="card grid">
+      <label>Masukkan kode dari WhatsApp <input name="kode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="1234 5678" required maxlength="12" pattern="[0-9 \-]{8,12}" spellcheck="false"></label>
+      <p class="muted">Buka Gufinn dari ikon di Layar Utama? Pakai kode ini, karena tautan dari WhatsApp terbuka di Safari.</p>
+      <button class="secondary" type="submit">Masuk dengan kode</button>
+      <p class="message" id="kode-error" role="status" hidden></p>
     </form>
     <ul class="assurances">
       <li>Disimpan di server Gufinn milikmu.</li>

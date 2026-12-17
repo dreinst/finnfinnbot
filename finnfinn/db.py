@@ -165,6 +165,16 @@ MULTI_SCHEMA = [
   expires_at INTEGER NOT NULL
 )""",
     "CREATE INDEX IF NOT EXISTS idx_sesi_web_user ON sesi_web (user_id)",
+    # Kode masuk 8 angka (lihat kode_masuk.py). Hanya HMAC kodenya yang disimpan.
+    """CREATE TABLE IF NOT EXISTS wa_login_kode (
+  id         INTEGER PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  kode_hash  TEXT NOT NULL,
+  dibuat_at  INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_wa_login_kode_user ON wa_login_kode (user_id, dibuat_at)",
     """CREATE TABLE IF NOT EXISTS notifikasi (
   id           INTEGER PRIMARY KEY,
   user_id      INTEGER NOT NULL REFERENCES users(id),
@@ -730,6 +740,7 @@ def set_aktif_pengguna(user_id, aktif):
         if n and not aktif:
             con.execute("DELETE FROM sesi_web WHERE user_id=?", (user_id,))
             con.execute("DELETE FROM wa_login_tokens WHERE user_id=? AND used_at IS NULL", (user_id,))
+            con.execute("DELETE FROM wa_login_kode WHERE user_id=? AND used_at IS NULL", (user_id,))
     except BaseException:
         con.execute("ROLLBACK TO aktif_pengguna")
         raise

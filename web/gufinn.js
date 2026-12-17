@@ -807,6 +807,21 @@ $('wa-form').onsubmit = async (e) => {
     button.disabled = false;
   }
 };
+$('kode-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const button = form.querySelector('button');
+  button.disabled = true;
+  $('kode-error').hidden = true;
+  try {
+    await api('POST', '/api/web/wa-kode', { kode: form.elements.kode.value.trim() });
+    form.reset();
+    await enter();
+  } catch (error) {
+    $('kode-error').textContent = error.message;
+    $('kode-error').hidden = false;
+  } finally { button.disabled = false; }
+};
 $('magic-go').onclick = async (e) => {
   const button = e.target;
   button.disabled = true;

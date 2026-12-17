@@ -1,5 +1,22 @@
 const supported = () => 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
-const registration = () => navigator.serviceWorker.register('/gufinn-sw.js', { scope: '/gufinn' });
+const registration = () => navigator.serviceWorker.register('/gufinn-sw.js', { scope: '/gufinn' })
+  .then(() => navigator.serviceWorker.ready);
+// Service worker didaftarkan saat halaman dimuat. Begitu tombol Aktifkan diketuk, subscribe langsung dipanggil dari
+// ketukan itu tanpa menunggu pendaftaran dulu (Safari di iPhone hanya mengizinkan push dari gestur pengguna).
+let ready = null;
+const loading = supported() && !/^\/gufinn-test\/?$/.test(location.pathname)
+  ? registration().then((reg) => (ready = reg)).catch(() => null) : Promise.resolve(null);
+
+// Safari biasa di iPhone/iPad (bukan dari ikon Layar Utama): push tidak tersedia di sana sama sekali.
+const iosBrowser = () => (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+  !(navigator.standalone || matchMedia('(display-mode: standalone)').matches);
+
+// Kunci publik VAPID (base64url, base64 biasa juga diterima) → byte mentah untuk applicationServerKey.
+function keyBytes(text) {
+  const b64 = text.trim().replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(b64 + '='.repeat((4 - b64.length % 4) % 4)), (c) => c.charCodeAt(0));
+}
 const JENIS = { pemasukan: 'Pemasukan dicatat', pengeluaran: 'Pengeluaran dicatat', piutang: 'Piutang jatuh tempo',
   draf: 'Draf WhatsApp menunggu' };
 const SALURAN = { whatsapp: 'WhatsApp', push: 'Push di perangkat' };
@@ -34,6 +51,14 @@ async function preferences(api, notify) {
 export function openNotifications({ open, api, notify, demo }) {
   open('Notifikasi', `<div class="card grid">
     <p>Terima kabar pemasukan, piutang jatuh tempo, dan draf yang menunggu.</p>
+    <div id="push-ios" class="grid" hidden>
+      <p>Di iPhone, notifikasi hanya jalan kalau Gufinn dibuka dari ikonnya di Layar Utama.</p>
+      <ol class="steps">
+        <li>Di Safari, ketuk tombol <strong>Bagikan</strong> (kotak dengan panah ke atas).</li>
+        <li>Pilih <strong>Tambah ke Layar Utama</strong>, lalu ketuk <strong>Tambah</strong>.</li>
+        <li>Buka Gufinn dari ikon itu, masuk pakai kode dari WhatsApp, lalu aktifkan notifikasi di sini.</li>
+      </ol>
+    </div>
     <p id="push-status" class="muted" role="status"></p>
     <button id="push-enable" class="primary" type="button" hidden>Aktifkan di perangkat ini</button>
     <button id="push-test" class="secondary" type="button" hidden>Kirim notifikasi uji</button>
@@ -48,6 +73,10 @@ export function openNotifications({ open, api, notify, demo }) {
     return;
   }
   preferences(api, notify);
+  if (iosBrowser()) {
+    document.getElementById('push-ios').hidden = false;
+    return;
+  }
   if (!supported()) {
     status.textContent = 'Push belum tersedia di peramban ini. Di iPhone, tambahkan Gufinn ke Layar Utama lalu buka dari ikonnya.';
     return;
@@ -82,19 +111,17 @@ export function openNotifications({ open, api, notify, demo }) {
   enable.onclick = async () => {
     enable.disabled = true;
     try {
-      const permission = await Notification.requestPermission();
-      if (permission !== 'granted') {
-        status.textContent = 'Izin notifikasi belum diberikan.';
-        return;
-      }
-      const reg = await registration();
-      const ready = reg.active ? reg : await navigator.serviceWorker.ready;
-      device = await ready.pushManager.getSubscription() ||
-        await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      // subscribe sendiri meminta izin notifikasi kalau belum diberikan, jadi ia yang pertama dipanggil dari ketukan.
+      const reg = ready || await loading || await registration();
+      device = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
       await api('POST', '/api/push/device', device.toJSON());
       display(true);
     } catch (error) {
-      status.textContent = error.message || 'Notifikasi belum dapat diaktifkan.';
+      // Galat dari peramban (DOMException) berbahasa Inggris, jadi diganti. Galat dari server sudah berbahasa Indonesia.
+      status.textContent = error.name === 'NotAllowedError' || Notification.permission === 'denied'
+        ? 'Izin notifikasi belum diberikan.'
+        : error instanceof DOMException ? 'Notifikasi belum dapat diaktifkan di perangkat ini. Periksa izin notifikasi, lalu coba lagi.'
+          : error.message || 'Notifikasi belum dapat diaktifkan.';
     } finally {
       enable.disabled = false;
     }

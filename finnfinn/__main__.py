@@ -20,6 +20,7 @@ def main():
     if config.TELEGRAM_ENABLED and not config.OWNER_IDS:
         log.warning("WARNING: OWNER_IDS kosong — instance ini mode tamu saja (guest-only)")
     db.init(config.DB_PATH)
+    push.periksa_kunci()  # kunci VAPID yang bukan sepasang: push dimatikan dengan peringatan, server tetap jalan
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
