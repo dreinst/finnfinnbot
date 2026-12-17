@@ -1,8 +1,11 @@
+import calendar
 import json
 import time
 import unittest.mock
+from datetime import timedelta
 
-from finnfinn import ai, db, orang, wachat
+from finnfinn import ai, db, orang, proyeksi, report, wa, wachat
+from finnfinn import teks_wa as tw
 
 from .test_wachat import ChatBase
 
@@ -75,6 +78,22 @@ class AITest(ChatBase):
         request.assert_not_called()
         self.assertEqual(len(self.txs()), 1)
         self.assertIn("Konteks AI sudah dihapus", self.last())
+
+    def test_perintah_cabang_proyeksi_dan_belajar_tidak_memakai_model(self):
+        with unittest.mock.patch.object(ai, "_request") as request:
+            for teks in ("bulan ini", "Bulan ini!", "laporan bulan ini", "bulan inii", "link", "login", "masuk web",
+                         "bantuan", "?", "ingat", "catatan pakai gopay", "lupakan kopi", "percakapan baru", "1", "orang"):
+                wa._sent.clear()  # batas kirim per menit tidak relevan di sini
+                self.say(teks)
+        request.assert_not_called()
+        self.assertEqual(db.list_drafts(), [])
+
+    def test_sapaan_atau_waktu_dengan_nominal_tetap_jadi_catatan(self):
+        with unittest.mock.patch.object(ai, "_request") as request:
+            for teks in ("pagi ini kopi 20rb", "halo parkir 5rb", "malam nasgor 30rb"):
+                self.say(teks)
+        request.assert_not_called()
+        self.assertEqual(sorted(d["jumlah"] for d in db.list_drafts()), [5000, 20000, 30000])
 
     def test_chat_baru_dan_kedaluwarsa_menghapus_konteks(self):
         with db.sebagai(db.PEMILIK):
@@ -162,3 +181,34 @@ class AlatDataTest(ChatBase):
             ai.save_history("rahasia b", "jawaban b")
         with db.sebagai(self.a):
             self.assertEqual([m["content"] for m in ai._history()], ["rahasia a", "jawaban a"])
+
+    def test_sisa_bulan_ini_sama_dengan_proyeksi_dan_laporan_bulan_ini(self):
+        today = wachat.hari_ini()
+        akhir = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+        with db.sebagai(self.a):
+            db.add_tx({"jenis": "masuk", "jumlah": 500000, "kategori": "Pemasukan", "subkategori": "Gaji",
+                       "catatan": "gaji", "tanggal": today.isoformat()})
+            if akhir > today:  # rencana bulan ini: ikut sisa bersama, tidak ikut selisih sampai hari ini
+                db.add_tx({"jenis": "keluar", "jumlah": 70000, "kategori": "Tagihan", "subkategori": "Listrik",
+                           "catatan": "listrik", "tanggal": akhir.isoformat()})
+            hasil = ai._ringkasan({"periode": "bulan_ini"})
+            sisa = proyeksi.ringkasan(today)
+            laporan = tw.bulanan(today.year, today.month, today)
+            masuk, keluar = report.sums(today.replace(day=1).isoformat(), today.isoformat())[:2]
+            self.assertNotIn("sisa_bulan_ini", ai._ringkasan({"periode": "bulan_ini", "kategori": "Makanan"}))
+        self.assertEqual((hasil["pemasukan"], hasil["pengeluaran"]), (masuk, keluar))
+        self.assertEqual(hasil["sisa_bulan_ini"]["nilai"], sisa["sisa"])
+        self.assertIn(tw.rp(sisa["sisa"]), laporan)
+        if akhir > today:
+            self.assertEqual(hasil["selisih"] - 70000, hasil["sisa_bulan_ini"]["nilai"])
+
+    def test_dompet_sama_dengan_daftar_dompet_web(self):
+        today = wachat.hari_ini()
+        with db.sebagai(self.a):
+            db.add_tx({"jenis": "keluar", "jumlah": 40000, "kategori": "Makanan & Minuman", "subkategori": "Makan di luar",
+                       "catatan": "rencana", "tanggal": (today + timedelta(days=40)).isoformat()})
+            hasil = ai._dompet_anggaran({})["dompet"]
+            web = db.wallet_totals(today.isoformat())
+        self.assertEqual([(r["arus_bersih"], r["rencana"]) for r in hasil], [(r["total"], r["rencana"]) for r in web])
+        self.assertEqual([r["arus_bersih"] for r in hasil], [-11111])
+        self.assertEqual([r["rencana"] for r in hasil], [-40000])

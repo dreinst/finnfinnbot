@@ -845,8 +845,10 @@ def _draf_suara(pesan, teks):
         balas(pesan, tw.suara_tanpa_nominal(tw.kutipan(teks)))
 
 
+# Kata tanya tetap ke AI walau ada nominal ("apakah kopi 38rb boros?"). Sapaan dan keterangan waktu tidak ada di sini:
+# tanpa nominal pesannya sudah ke AI, dan dengan nominal ("pagi ini kopi 20rb", "halo parkir 5rb") itu catatan.
 AWALAN_AI = re.compile(
-    r"^(?:apa|apakah|berapa|kenapa|mengapa|bagaimana|bandingkan|analisis|analisa|jelaskan|halo|hai|hei|pagi|siang|sore|malam)\b", re.I)
+    r"^(?:apa|apakah|berapa|kenapa|mengapa|bagaimana|bandingkan|analisis|analisa|jelaskan)\b", re.I)
 
 
 def perlu_ai(pesan, teks):
