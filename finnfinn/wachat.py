@@ -60,10 +60,13 @@ PERINTAH = {
     "link": ("masuk web", "link", "tautan", "login", "link masuk", "tautan masuk", "web"),
     "chat_baru": ("chat baru", "percakapan baru", "lupakan percakapan"),
     "bantuan": ("bantuan", "menu", "help", "tolong", "?", "perintah"),
+    "stiker_off": ("stiker off", "stiker mati", "matikan stiker", "sticker off"),
+    "stiker_on": ("stiker on", "stiker nyala", "nyalakan stiker", "sticker on"),
 }
 DENGAN_ARG = {"ubah": "ubah", "ganti": "ubah", "edit": "ubah", "kategori": "kategori", "dompet": "dompet"}
 FRASA = {f: k for k, v in PERINTAH.items() for f in v}
-COCOK_PERSIS = {"simpan", "simpan_semua", "batal", "hapus", "urungkan", "masuk", "keluar", "chat_baru"}
+COCOK_PERSIS = {"simpan", "simpan_semua", "batal", "hapus", "urungkan", "masuk", "keluar", "chat_baru", "stiker_off",
+                "stiker_on"}
 BOLEH_TIPO = [f for f, k in FRASA.items() if len(f) >= 4 and k not in COCOK_PERSIS]
 KOSONGKAN_DOMPET = {"kosong", "hapus", "tanpa", "-"}
 
@@ -600,6 +603,16 @@ def cmd_bantuan(pesan, _arg):
     pesan["balasan"].append(partial(stiker.sapa, pesan["nomor"]))
 
 
+def cmd_stiker_off(pesan, _arg):
+    stiker.set_aktif(False)
+    balas(pesan, tw.STIKER_MATI)
+
+
+def cmd_stiker_on(pesan, _arg):
+    stiker.set_aktif(True)
+    balas(pesan, tw.STIKER_NYALA)
+
+
 # ---------- orang (khusus pemilik) ----------
 
 NOMOR = r"(\+?\d[\d .\-]{6,20}\d)"
@@ -916,5 +929,6 @@ COMMANDS = {
     "masuk": cmd_masuk, "keluar": cmd_keluar, "kategori": cmd_kategori, "dompet": cmd_dompet, "draf": cmd_draf,
     "hapus": cmd_hapus, "urungkan": cmd_urungkan, "laporan": cmd_laporan, "minggu": cmd_minggu, "bulan": cmd_bulan,
     "link": cmd_link, "chat_baru": cmd_chat_baru, "bantuan": cmd_bantuan,
+    "stiker_off": cmd_stiker_off, "stiker_on": cmd_stiker_on,
 }
 wa.handler = handle
