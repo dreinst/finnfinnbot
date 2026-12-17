@@ -117,8 +117,11 @@ export function openNotifications({ open, api, notify, demo }) {
       await api('POST', '/api/push/device', device.toJSON());
       display(true);
     } catch (error) {
+      // Galat dari peramban (DOMException) berbahasa Inggris, jadi diganti. Galat dari server sudah berbahasa Indonesia.
       status.textContent = error.name === 'NotAllowedError' || Notification.permission === 'denied'
-        ? 'Izin notifikasi belum diberikan.' : error.message || 'Notifikasi belum dapat diaktifkan.';
+        ? 'Izin notifikasi belum diberikan.'
+        : error instanceof DOMException ? 'Notifikasi belum dapat diaktifkan di perangkat ini. Periksa izin notifikasi, lalu coba lagi.'
+          : error.message || 'Notifikasi belum dapat diaktifkan.';
     } finally {
       enable.disabled = false;
     }
