@@ -569,7 +569,8 @@ Tanya langsung, misalnya:
 *urungkan* kembalikan dari Sampah
 *lupakan bensin* hapus yang kuingat
 *laporan* · *minggu ini* · *bulan ini*
-*stiker off* / *stiker on* matikan atau nyalakan stiker
+*stiker off* matikan stiker
+*stiker on* nyalakan stiker
 *masuk web* tautan masuk ke web"""
 BANTUAN_PEMILIK = """
 
@@ -586,8 +587,8 @@ AI_GAGAL = """Aku lagi kesulitan menjawab lewat AI.
 Coba beberapa saat lagi ya.
 Untuk mencatat, kirim *kopi 38rb gopay*."""
 AI_CHAT_BARU = "Konteks AI sudah dihapus. Kita mulai percakapan baru."
-STIKER_MATI = "Stiker dimatikan. Balas *stiker on* kalau mau stiker lagi."
-STIKER_NYALA = "Stiker dinyalakan lagi. Balas *stiker off* untuk mematikannya."
+STIKER_MATI = "Stiker dimatikan.\nBalas *stiker on* untuk menyalakan."
+STIKER_NYALA = "Stiker dinyalakan lagi.\nBalas *stiker off* untuk mematikan."
 
 ANGKA_SAJA = """Angka saja belum cukup.
 Kirim seperti *kopi 25rb*, atau balas *kategori* dulu kalau mau memilih kategori."""
