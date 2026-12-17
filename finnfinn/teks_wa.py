@@ -669,10 +669,19 @@ def draf_menunggu(n):
 
 # ---------- tautan dan pesan uji ----------
 
-def tautan_masuk(tautan, sampai):
-    return "\n".join(["🔐 *Tautan masuk Gufinn*", tautan, "", "Buka, lalu tekan *Masuk ke Gufinn*.",
-                      f"Berlaku 10 menit (sampai {sampai.strftime('%H.%M')}), sekali pakai.",
+def tautan_masuk(tautan, sampai, kode=None):
+    jam = sampai.strftime('%H.%M')
+    if not kode:
+        return "\n".join(["🔐 *Tautan masuk Gufinn*", tautan, "", "Buka, lalu tekan *Masuk ke Gufinn*.",
+                          f"Berlaku 10 menit (sampai {jam}), sekali pakai.", "Kalau kamu tidak meminta, abaikan pesan ini."])
+    # Aplikasi dari Layar Utama iPhone tidak ikut masuk lewat tautan (tautan terbuka di Safari), jadi kodenya diketik di sana.
+    return "\n".join(["🔐 *Tautan masuk Gufinn*", tautan, "", "Buka, lalu tekan *Masuk ke Gufinn*.", "",
+                      "Buka Gufinn dari ikon di Layar Utama? Ketik kode ini di layar masuk:", f"*{kode}*", "",
+                      f"Berlaku 10 menit (sampai {jam}). Tautan dan kode masing-masing sekali pakai.",
                       "Kalau kamu tidak meminta, abaikan pesan ini."])
+
+
+MASUK_TERLALU_SERING = "Kamu sudah minta masuk web 5 kali dalam 15 menit. Tunggu sebentar, lalu coba lagi ya."
 
 
 def pesan_uji(laporan_harian, pengingat_piutang):

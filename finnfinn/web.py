@@ -16,7 +16,7 @@ from datetime import date
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import belajar, bot, config, db, notif, orang, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
+from . import belajar, bot, config, db, kode_masuk, notif, orang, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
 
 log = logging.getLogger("finnfinn.web")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -55,7 +55,10 @@ HOST_RE = re.compile(r"(localhost|127\.0\.0\.1)(:\d+)?")
 _buckets = {}  # key → (tokens, last monotonic)
 _windows = {}  # key → deque waktu permintaan (batas per jendela, misalnya 3 per 15 menit)
 _lock = threading.Lock()
-WA_LINK_REPLY = "Kalau nomor itu terdaftar, tautan masuk sudah dikirim lewat WhatsApp."
+WA_LINK_REPLY = "Kalau nomor itu terdaftar, tautan dan kode masuk sudah dikirim lewat WhatsApp."
+KODE_SALAH = "Kode salah atau sudah tidak berlaku. Minta kode baru lewat WhatsApp."  # salah, kedaluwarsa, terpakai: sama
+# Batas tebak kode 8 angka per 15 menit. Global menahan tebakan dari banyak IP sekaligus.
+KODE_BATAS_IP, KODE_BATAS_SEMUA = 5, 30
 
 
 def validate_init_data(init_data, bot_token):
@@ -290,7 +293,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _wa_login(self, path):
         """Masuk lewat WhatsApp. wa-link selalu menjawab sama apa pun nomornya; hanya nomor orang aktif yang dikirimi.
-        wa-login memakai token sekali (dari tombol di halaman tautan, bukan dari GET tautannya)."""
+        wa-login memakai token sekali (dari tombol di halaman tautan, bukan dari GET tautannya). wa-kode memakai kode 8 angka
+        dari pesan yang sama, untuk aplikasi Layar Utama iPhone yang tidak berbagi cookie dengan Safari."""
         if self.command != "POST":
             return self._json(404, {"error": "tidak ditemukan"})
         if not self._same_origin() or self.headers.get_content_type() != "application/json":
@@ -316,6 +320,21 @@ class Handler(BaseHTTPRequestHandler):
                 wa.enqueue_job(lambda: wachat.kirim_tautan_masuk(nomor), "tautan masuk web")
             log.info("permintaan tautan masuk lewat WhatsApp")
             return self._json(200, {"ok": True, "pesan": WA_LINK_REPLY})
+        if path == "/api/web/wa-kode":
+            # Batas dihitung sebelum kode diperiksa, jadi tebakan benar dan salah sama-sama memakai jatah.
+            if not _window(("wa-kode-ip", ip), KODE_BATAS_IP, 900):
+                return self._json(429, {"error": "Terlalu banyak percobaan kode. Coba lagi dalam 15 menit."})
+            if not _window(("wa-kode-semua",), KODE_BATAS_SEMUA, 900):
+                log.warning("batas percobaan kode masuk (semua IP) tercapai")
+                return self._json(429, {"error": "Terlalu banyak percobaan kode. Coba lagi dalam 15 menit."})
+            body = self._body()
+            if body is None:
+                return
+            user_id = kode_masuk.pakai(body.get("kode") if isinstance(body, dict) else None)
+            if user_id is None:
+                return self._json(401, {"error": KODE_SALAH})
+            log.info("masuk web lewat kode WhatsApp")
+            return self._json(200, {"ok": True}, cookie=self._start_session(user_id))
         if not _window(("wa-login-ip", ip), 10, 900):
             return self._json(429, {"error": "Terlalu banyak percobaan. Coba lagi dalam 15 menit."})
         body = self._body()
@@ -409,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._wa_webhook()
         if path in ("/api/web/login", "/api/web/logout"):
             return self._web_session(path)
-        if path in ("/api/web/wa-link", "/api/web/wa-login"):
+        if path in ("/api/web/wa-link", "/api/web/wa-login", "/api/web/wa-kode"):
             return self._wa_login(path)
         u = self._user()
         if u is None:
