@@ -809,6 +809,11 @@ $('wa-form').onsubmit = async (e) => {
 };
 // Nomor yang baru diketik untuk minta tautan juga dipakai di form kode, supaya tidak perlu diketik dua kali.
 $('wa-form').elements.nomor.oninput = (e) => { $('kode-form').elements.nomor.value = e.target.value; };
+// Pesan galat lama tidak boleh tertinggal saat isian diubah atau saat browser menahan kiriman karena isian tidak valid.
+const sembunyikanGalatKode = () => { $('kode-error').hidden = true; };
+$('kode-form').addEventListener('input', sembunyikanGalatKode);
+$('kode-form').addEventListener('invalid', sembunyikanGalatKode, true);
+$('wa-form').elements.nomor.addEventListener('input', sembunyikanGalatKode);
 $('kode-form').onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target;
