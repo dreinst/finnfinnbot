@@ -112,6 +112,7 @@ class AITest(ChatBase):
         self.assertEqual(request.get_header("User-agent"), "Mozilla/5.0")
         self.assertEqual(request.get_header("Authorization"), "Bearer kunci-uji")
         self.assertEqual((body["max_tokens"], body["reasoning_effort"]), (2048, "low"))
+        self.assertEqual(body["temperature"], 1)
         self.assertTrue(body["tools"])
 
 

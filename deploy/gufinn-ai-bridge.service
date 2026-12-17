@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /opt/gufinn-ai/bridge.py
+ExecStartPost=/bin/sh -c "/usr/sbin/iptables -C INPUT -i br-76e873b8ce4a -s 10.0.1.0/24 -d 10.0.1.1 -p tcp --dport 8463 -j ACCEPT 2>/dev/null || /usr/sbin/iptables -I INPUT 1 -i br-76e873b8ce4a -s 10.0.1.0/24 -d 10.0.1.1 -p tcp --dport 8463 -j ACCEPT"
+ExecStopPost=/bin/sh -c "/usr/sbin/iptables -D INPUT -i br-76e873b8ce4a -s 10.0.1.0/24 -d 10.0.1.1 -p tcp --dport 8463 -j ACCEPT 2>/dev/null || true"
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=GUFINN_AI_BRIDGE_KEY_FILE=/root/gufinn-ai/bridge.key
 Environment=GUFINN_AI_BRIDGE_HOST=10.0.1.1
@@ -17,7 +19,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
 ReadOnlyPaths=/root/gufinn-ai/bridge.key
-RestrictAddressFamilies=AF_INET AF_INET6
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target

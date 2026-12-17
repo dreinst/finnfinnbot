@@ -190,7 +190,7 @@ def _tool(call):
 def _request(messages):
     body = json.dumps({
         "model": config.GUFINN_AI_MODEL, "messages": messages, "tools": TOOLS,
-        "tool_choice": "auto", "temperature": 0.3, "max_tokens": 2048, "reasoning_effort": "low",
+        "tool_choice": "auto", "temperature": 1, "max_tokens": 2048, "reasoning_effort": "low",
     }).encode()
     req = urllib.request.Request(
         config.GUFINN_AI_BASE_URL + "/chat/completions", data=body, method="POST",
