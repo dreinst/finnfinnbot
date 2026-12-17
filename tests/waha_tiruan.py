@@ -1,4 +1,4 @@
-"""WAHA tiruan untuk tes: mencatat sendText, menyajikan berkas media, menjawab LID dan status sesi.
+"""WAHA tiruan untuk tes: mencatat sendText dan sendSticker, menyajikan berkas media, menjawab LID dan status sesi.
 
 Bisa dipakai dari tes unit (kelas WahaTiruan) atau dijalankan sendiri untuk uji ujung ke ujung:
     python3 tests/waha_tiruan.py --port 3999 --key kunci --files tests/fixtures/wa --log /tmp/kirim.jsonl
@@ -16,6 +16,7 @@ class WahaTiruan:
         self.sent, self.files, self.lids, self.requests = [], {}, {}, []
         self.status = {"name": session, "status": "WORKING", "me": {"id": "6281200000001@c.us", "pushName": "Gufinn"}}
         self.reject_reply_to = False
+        self.stickers, self.urutan, self.sticker_status = [], [], 201  # urutan: jalur POST sesuai urutan kiriman
         self.lock = threading.Lock()
         owner = self
 
@@ -66,6 +67,14 @@ class WahaTiruan:
                     return
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
+                with owner.lock:
+                    owner.urutan.append(self.path)
+                if self.path == "/api/sendSticker":
+                    if owner.sticker_status >= 400:
+                        return self._out(owner.sticker_status, {"error": "stiker ditolak"})
+                    with owner.lock:
+                        owner.stickers.append(body)
+                    return self._out(201, {"id": f"true_{body.get('chatId')}_ST{len(owner.stickers):05d}"})
                 if self.path == "/api/sendText":
                     if owner.reject_reply_to and body.get("reply_to"):
                         return self._out(400, {"error": "reply_to ditolak"})
