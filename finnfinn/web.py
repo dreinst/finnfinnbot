@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import traceback
 import urllib.parse
 from datetime import date, datetime
 from http.cookies import CookieError, SimpleCookie
@@ -51,6 +52,8 @@ BODY_MAX = 65536
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 TIME_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 HOST_RE = re.compile(r"(localhost|127\.0\.0\.1)(:\d+)?")
+TAHUN_PROYEKSI = (2000, 2100)  # hitungan bulan mundur dan maju di proyeksi.py meluap di dekat tahun 1 dan 9999
+GALAT_SERVER = "Terjadi galat di server. Coba lagi sebentar."
 
 _buckets = {}  # key → (tokens, last monotonic)
 _windows = {}  # key → deque waktu permintaan (batas per jendela, misalnya 3 per 15 menit)
@@ -183,6 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         db.close()  # one thread per request: don't leave the connection to GC
 
     def _send(self, code, body, ctype, cache=None, *, cookie=None, gufinn=False):
+        self._terjawab = True
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -198,6 +202,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _redirect(self, location):
+        self._terjawab = True
         self.send_response(302)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
@@ -484,7 +489,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
                 hari = date.fromisoformat(hari)
             except ValueError:
-                return self._json(400, {"error": "hari harus YYYY-MM-DD"})
+                return self._json(400, {"error": "hari harus tanggal YYYY-MM-DD, misalnya 2026-12-17"})
+            if not TAHUN_PROYEKSI[0] <= hari.year <= TAHUN_PROYEKSI[1]:
+                return self._json(400, {"error": "hari harus antara tahun %d dan %d" % TAHUN_PROYEKSI})
             return self._json(200, proyeksi.ringkasan(hari))
         if path == "/api/wallets" and method == "GET":
             return self._json(200, db.wallet_totals(datetime.now(config.WIB).date().isoformat()))
@@ -498,6 +505,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tx" and method == "GET":
             frm, to = query.get("from", [""])[0], query.get("to", [""])[0]
             try:
+                if not (DATE_RE.fullmatch(frm) and DATE_RE.fullmatch(to)):
+                    raise ValueError  # fromisoformat juga menerima 20260917 dan 2026-W38-1
                 span = (date.fromisoformat(to) - date.fromisoformat(frm)).days
             except ValueError:
                 return self._json(400, {"error": "from/to harus YYYY-MM-DD"})
@@ -740,6 +749,24 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True})
 
     def _dispatch(self):
+        """Setiap permintaan mendapat jawaban: galat yang lolos dari pengolah dijawab 500, bukan koneksi putus."""
+        self._terjawab = False
+        try:
+            self._route()
+        except Exception as e:
+            if isinstance(e, ConnectionError):  # klien sudah pergi
+                return
+            # Tanpa pesan galat dan tanpa query: isinya bisa memuat token atau kode dari permintaan.
+            log.error("galat tak tertangkap %s %s: %s\n%s", self.command, urllib.parse.urlsplit(self.path).path,
+                      type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+            self.close_connection = True
+            if not self._terjawab:
+                try:
+                    self._json(500, {"error": GALAT_SERVER})
+                except OSError:
+                    pass
+
+    def _route(self):
         db.pakai(None)  # pengguna hanya ditetapkan sesudah autentikasi, tidak pernah diwarisi
         parts = urllib.parse.urlsplit(self.path)
         path = parts.path

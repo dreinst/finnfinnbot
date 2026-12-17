@@ -303,6 +303,41 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/proyeksi?hari=2026-02-30", auth=self.owner)[0], 400)
         self.assertEqual(self.req("GET", "/api/proyeksi?hari=2026-12-17")[0], 401)
 
+    def test_proyeksi_tahun_di_luar_rentang_dijawab_400(self):
+        """Dulu hari=0001-01-01 melempar ValueError di proyeksi._awal_bulan_mundur dan koneksi putus tanpa jawaban."""
+        for hari in ("0001-01-01", "0001-02-28", "0001-03-31", "1999-12-31", "2101-01-01", "9999-12-31"):
+            st, r, _ = self.req("GET", f"/api/proyeksi?hari={hari}", auth=self.owner)
+            self.assertEqual((st, r), (400, {"error": "hari harus antara tahun 2000 dan 2100"}), hari)
+        for hari in ("2026-02-30", "20261217", "2026-W51-4", "x", "2026-12-17T00:00"):
+            st, r, _ = self.req("GET", f"/api/proyeksi?hari={hari}", auth=self.owner)
+            self.assertEqual(st, 400, hari)
+            self.assertIn("YYYY-MM-DD", r["error"])
+        for hari in ("2000-01-01", "2000-01-15", "2100-12-01", "2100-12-31"):
+            self.assertEqual(self.req("GET", f"/api/proyeksi?hari={hari}", auth=self.owner)[0], 200, hari)
+
+    def test_tx_from_to_harus_bentuk_yyyy_mm_dd(self):
+        for q in ("from=20260901&to=2026-09-30", "from=2026-09-01&to=2026-W40-1"):
+            self.assertEqual(self.req("GET", "/api/tx?" + q, auth=self.owner)[0], 400, q)
+        self.assertEqual(self.req("GET", "/api/tx?from=0001-01-01&to=0001-12-31", auth=self.owner)[:2], (200, []))
+
+    def test_galat_tak_tertangkap_dijawab_500_tanpa_isi_galat_di_log(self):
+        import logging
+        mati = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        try:
+            with unittest.mock.patch.object(web.proyeksi, "ringkasan", side_effect=ValueError("rahasia 12345678")), \
+                    self.assertLogs("finnfinn.web", "ERROR") as catatan:
+                st, r, _ = self.req("GET", "/api/proyeksi?hari=2026-12-17&t=token-rahasia", auth=self.owner)
+        finally:
+            logging.disable(mati)
+        self.assertEqual((st, r), (500, {"error": web.GALAT_SERVER}))
+        teks = "\n".join(catatan.output)
+        self.assertIn("ValueError", teks)
+        self.assertIn("/api/proyeksi", teks)
+        for rahasia in ("12345678", "token-rahasia"):
+            self.assertNotIn(rahasia, teks)
+        self.assertEqual(self.req("GET", "/api/proyeksi?hari=2026-12-17", auth=self.owner)[0], 200)  # server tetap jalan
+
     def test_demo_page_expires_without_opening_private_api(self):
         with unittest.mock.patch.object(config, "GUFINN_TEST_UNTIL", 4_000_000_000):
             self.assertEqual(self.req("GET", "/gufinn-test")[0], 200)
