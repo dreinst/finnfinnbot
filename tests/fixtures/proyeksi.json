@@ -1,0 +1,705 @@
+[
+ {
+  "nama": "rina_rencana_dan_belanja_besar",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-08-01",
+    "2026-12-17",
+    50000,
+    {}
+   ],
+   [
+    "bulanan",
+    "2026-08-01",
+    "2026-12-31",
+    25,
+    8000000,
+    {
+     "jenis": "masuk",
+     "kategori": "Gaji",
+     "sub": "Umum"
+    }
+   ],
+   [
+    "bulanan",
+    "2026-08-01",
+    "2026-12-31",
+    20,
+    400000,
+    {
+     "kategori": "Tagihan",
+     "sub": "Listrik"
+    }
+   ],
+   [
+    "tx",
+    "2026-09-14",
+    12500000,
+    {
+     "kategori": "Belanja",
+     "sub": "Elektronik",
+     "catatan": "Laptop baru"
+    }
+   ],
+   [
+    "tx",
+    "2026-12-24",
+    600000,
+    {
+     "catatan": "Makan malam Natal"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 8000000,
+   "keluar": 1850000,
+   "masuk_rencana": 8000000,
+   "keluar_rencana": 1000000,
+   "hari_data": 139,
+   "hari_tercatat": 139,
+   "status": "normal",
+   "hari_sampel": 107,
+   "rata_harian": 50000,
+   "estimasi": 700000,
+   "perkiraan_keluar": 2550000,
+   "sisa": 5450000,
+   "belanja_besar": [
+    {
+     "tanggal": "2026-09-14",
+     "catatan": "Laptop baru",
+     "kategori": "Belanja",
+     "jumlah": 12500000
+    }
+   ],
+   "tanpa_rata": [
+    "Listrik"
+   ]
+  }
+ },
+ {
+  "nama": "bima_mulai_tengah_bulan",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-11-14",
+    "2026-12-17",
+    100000,
+    {}
+   ],
+   [
+    "tx",
+    "2026-12-01",
+    1200000,
+    {
+     "kategori": "Rumah Tangga",
+     "sub": "Umum",
+     "catatan": "Bayar kos"
+    }
+   ],
+   [
+    "tx",
+    "2026-12-01",
+    5000000,
+    {
+     "jenis": "masuk",
+     "kategori": "Gaji",
+     "sub": "Umum"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 5000000,
+   "keluar": 2900000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 34,
+   "hari_tercatat": 34,
+   "status": "normal",
+   "hari_sampel": 33,
+   "rata_harian": 100000,
+   "estimasi": 1400000,
+   "perkiraan_keluar": 4300000,
+   "sisa": 700000,
+   "belanja_besar": [
+    {
+     "tanggal": "2026-12-01",
+     "catatan": "Bayar kos",
+     "kategori": "Rumah Tangga",
+     "jumlah": 1200000
+    }
+   ],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "citra_tiga_hari",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [
+   [
+    "tx",
+    "2026-11-28",
+    320000,
+    {
+     "sub": "Groceries"
+    }
+   ],
+   [
+    "tx",
+    "2026-11-29",
+    45000,
+    {}
+   ],
+   [
+    "tx",
+    "2026-11-30",
+    25000,
+    {}
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 0,
+   "keluar": 0,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 20,
+   "hari_tercatat": 3,
+   "status": "kurang",
+   "hari_sampel": null,
+   "rata_harian": null,
+   "estimasi": null,
+   "perkiraan_keluar": null,
+   "sisa": 0,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "baru_sepuluh_hari",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-12-08",
+    "2026-12-17",
+    40000,
+    {}
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 0,
+   "keluar": 400000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 10,
+   "hari_tercatat": 10,
+   "status": "kurang",
+   "hari_sampel": null,
+   "rata_harian": null,
+   "estimasi": null,
+   "perkiraan_keluar": null,
+   "sisa": -400000,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "kasar_dua_puluh_hari",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-11-28",
+    "2026-12-17",
+    40000,
+    {}
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 0,
+   "keluar": 680000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 20,
+   "hari_tercatat": 20,
+   "status": "kasar",
+   "hari_sampel": 19,
+   "rata_harian": 40000,
+   "estimasi": 560000,
+   "perkiraan_keluar": 1240000,
+   "sisa": -1240000,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "tepat_empat_belas_hari",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-12-04",
+    "2026-12-17",
+    40000,
+    {}
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 0,
+   "keluar": 560000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 14,
+   "hari_tercatat": 14,
+   "status": "kasar",
+   "hari_sampel": 13,
+   "rata_harian": 40000,
+   "estimasi": 560000,
+   "perkiraan_keluar": 1120000,
+   "sisa": -1120000,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "dedi_mobil_dan_renovasi",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-09-01",
+    "2026-12-17",
+    100000,
+    {}
+   ],
+   [
+    "tx",
+    "2026-09-01",
+    3000000,
+    {
+     "jenis": "masuk",
+     "kategori": "Gaji",
+     "sub": "Umum"
+    }
+   ],
+   [
+    "tx",
+    "2026-10-01",
+    3000000,
+    {
+     "jenis": "masuk",
+     "kategori": "Gaji",
+     "sub": "Umum"
+    }
+   ],
+   [
+    "tx",
+    "2026-10-10",
+    85000000,
+    {
+     "kategori": "Rumah Tangga",
+     "sub": "Umum",
+     "catatan": "Renovasi rumah"
+    }
+   ],
+   [
+    "tx",
+    "2026-11-05",
+    1250000000,
+    {
+     "kategori": "Belanja",
+     "sub": "Elektronik",
+     "catatan": "Beli mobil"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 0,
+   "keluar": 1700000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 108,
+   "hari_tercatat": 108,
+   "status": "normal",
+   "hari_sampel": 107,
+   "rata_harian": 100000,
+   "estimasi": 1400000,
+   "perkiraan_keluar": 3100000,
+   "sisa": -3100000,
+   "belanja_besar": [
+    {
+     "tanggal": "2026-10-10",
+     "catatan": "Renovasi rumah",
+     "kategori": "Rumah Tangga",
+     "jumlah": 85000000
+    },
+    {
+     "tanggal": "2026-11-05",
+     "catatan": "Beli mobil",
+     "kategori": "Belanja",
+     "jumlah": 1250000000
+    }
+   ],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "kabisat_28_feb",
+  "hari": "2028-02-28",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2027-11-01",
+    "2028-02-29",
+    50000,
+    {}
+   ],
+   [
+    "tx",
+    "2028-02-29",
+    290000,
+    {
+     "kategori": "Lainnya",
+     "sub": "Umum"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2028-02-28",
+   "akhir": "2028-02-29",
+   "sisa_hari": 1,
+   "masuk": 0,
+   "keluar": 1740000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 340000,
+   "hari_data": 120,
+   "hari_tercatat": 120,
+   "status": "normal",
+   "hari_sampel": 119,
+   "rata_harian": 50000,
+   "estimasi": 50000,
+   "perkiraan_keluar": 1790000,
+   "sisa": -1790000,
+   "belanja_besar": [],
+   "tanpa_rata": [
+    "Lainnya"
+   ]
+  }
+ },
+ {
+  "nama": "kabisat_29_feb",
+  "hari": "2028-02-29",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2027-11-01",
+    "2028-02-29",
+    50000,
+    {}
+   ],
+   [
+    "tx",
+    "2028-02-29",
+    290000,
+    {
+     "kategori": "Lainnya",
+     "sub": "Umum"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2028-02-29",
+   "akhir": "2028-02-29",
+   "sisa_hari": 0,
+   "masuk": 0,
+   "keluar": 1740000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 121,
+   "hari_tercatat": 121,
+   "status": "selesai",
+   "hari_sampel": null,
+   "rata_harian": null,
+   "estimasi": 0,
+   "perkiraan_keluar": 1740000,
+   "sisa": -1740000,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "kabisat_1_mar",
+  "hari": "2028-03-01",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2027-11-01",
+    "2028-02-29",
+    50000,
+    {}
+   ],
+   [
+    "tx",
+    "2028-02-29",
+    290000,
+    {
+     "kategori": "Lainnya",
+     "sub": "Umum"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2028-03-01",
+   "akhir": "2028-03-31",
+   "sisa_hari": 30,
+   "masuk": 0,
+   "keluar": 0,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 122,
+   "hari_tercatat": 121,
+   "status": "normal",
+   "hari_sampel": 91,
+   "rata_harian": 50000,
+   "estimasi": 1500000,
+   "perkiraan_keluar": 1500000,
+   "sisa": -1500000,
+   "belanja_besar": [
+    {
+     "tanggal": "2028-02-29",
+     "catatan": "Lainnya",
+     "kategori": "Lainnya",
+     "jumlah": 290000
+    }
+   ],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "tanggal_30_des",
+  "hari": "2026-12-30",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-09-15",
+    "2027-01-01",
+    70000,
+    {}
+   ],
+   [
+    "bulanan",
+    "2026-09-15",
+    "2027-01-31",
+    31,
+    31000,
+    {
+     "kategori": "Lainnya",
+     "sub": "Umum"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-30",
+   "akhir": "2026-12-31",
+   "sisa_hari": 1,
+   "masuk": 0,
+   "keluar": 2201000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 101000,
+   "hari_data": 107,
+   "hari_tercatat": 107,
+   "status": "normal",
+   "hari_sampel": 106,
+   "rata_harian": 70000,
+   "estimasi": 70000,
+   "perkiraan_keluar": 2271000,
+   "sisa": -2271000,
+   "belanja_besar": [],
+   "tanpa_rata": [
+    "Lainnya"
+   ]
+  }
+ },
+ {
+  "nama": "tanggal_31_des",
+  "hari": "2026-12-31",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-09-15",
+    "2027-01-01",
+    70000,
+    {}
+   ],
+   [
+    "bulanan",
+    "2026-09-15",
+    "2027-01-31",
+    31,
+    31000,
+    {
+     "kategori": "Lainnya",
+     "sub": "Umum"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-31",
+   "akhir": "2026-12-31",
+   "sisa_hari": 0,
+   "masuk": 0,
+   "keluar": 2201000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 108,
+   "hari_tercatat": 108,
+   "status": "selesai",
+   "hari_sampel": null,
+   "rata_harian": null,
+   "estimasi": 0,
+   "perkiraan_keluar": 2201000,
+   "sisa": -2201000,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "tahun_baru",
+  "hari": "2027-01-01",
+  "pertama": null,
+  "resep": [
+   [
+    "harian",
+    "2026-09-15",
+    "2027-01-01",
+    70000,
+    {}
+   ],
+   [
+    "bulanan",
+    "2026-09-15",
+    "2027-01-31",
+    31,
+    31000,
+    {
+     "kategori": "Lainnya",
+     "sub": "Umum"
+    }
+   ]
+  ],
+  "hasil": {
+   "hari": "2027-01-01",
+   "akhir": "2027-01-31",
+   "sisa_hari": 30,
+   "masuk": 0,
+   "keluar": 101000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 31000,
+   "hari_data": 109,
+   "hari_tercatat": 109,
+   "status": "normal",
+   "hari_sampel": 92,
+   "rata_harian": 70000,
+   "estimasi": 2100000,
+   "perkiraan_keluar": 2201000,
+   "sisa": -2201000,
+   "belanja_besar": [],
+   "tanpa_rata": [
+    "Lainnya"
+   ]
+  }
+ },
+ {
+  "nama": "catatan_pertama_lebih_tua",
+  "hari": "2026-12-17",
+  "pertama": "2025-01-01",
+  "resep": [
+   [
+    "harian",
+    "2026-09-01",
+    "2026-12-17",
+    40000,
+    {}
+   ]
+  ],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 0,
+   "keluar": 680000,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 716,
+   "hari_tercatat": 108,
+   "status": "normal",
+   "hari_sampel": 107,
+   "rata_harian": 40000,
+   "estimasi": 560000,
+   "perkiraan_keluar": 1240000,
+   "sisa": -1240000,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ },
+ {
+  "nama": "kosong",
+  "hari": "2026-12-17",
+  "pertama": null,
+  "resep": [],
+  "hasil": {
+   "hari": "2026-12-17",
+   "akhir": "2026-12-31",
+   "sisa_hari": 14,
+   "masuk": 0,
+   "keluar": 0,
+   "masuk_rencana": 0,
+   "keluar_rencana": 0,
+   "hari_data": 0,
+   "hari_tercatat": 0,
+   "status": "kurang",
+   "hari_sampel": null,
+   "rata_harian": null,
+   "estimasi": null,
+   "perkiraan_keluar": null,
+   "sisa": 0,
+   "belanja_besar": [],
+   "tanpa_rata": []
+  }
+ }
+]

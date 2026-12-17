@@ -478,6 +478,13 @@ def list_tx(frm, to):
     return [dict(r) for r in rows]
 
 
+def tanggal_pertama(sampai):
+    """→ tanggal catatan pertama pengguna aktif yang tidak lewat dari `sampai`, atau None."""
+    return connect().execute(
+        "SELECT MIN(tanggal) FROM transactions WHERE user_id=? AND deleted_at IS NULL AND tanggal <= ?",
+        (uid(), sampai)).fetchone()[0]
+
+
 def summary(frm, to):
     """→ (per (jenis,kategori,subkategori) rows, per (tanggal,jenis) rows) for the inclusive date range."""
     con, u = connect(), uid()

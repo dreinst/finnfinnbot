@@ -12,11 +12,11 @@ import sqlite3
 import threading
 import time
 import urllib.parse
-from datetime import date
+from datetime import date, datetime
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import belajar, bot, config, db, notif, orang, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
+from . import belajar, bot, config, db, notif, orang, proyeksi, push, receivables, report, tg, teks_wa, wa, wachat  # wachat memasang pengolah pesan WhatsApp
 
 log = logging.getLogger("finnfinn.web")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -455,6 +455,15 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and (match := re.fullmatch(r"/api/receivables/([0-9]{1,18})/payments", path)):
             return self._receivable_write(int(match[1]))
 
+        if path == "/api/proyeksi" and method == "GET":
+            hari = query.get("hari", [""])[0] or datetime.now(config.WIB).date().isoformat()
+            try:
+                if not DATE_RE.fullmatch(hari):
+                    raise ValueError
+                hari = date.fromisoformat(hari)
+            except ValueError:
+                return self._json(400, {"error": "hari harus YYYY-MM-DD"})
+            return self._json(200, proyeksi.ringkasan(hari))
         if path == "/api/wallets" and method == "GET":
             return self._json(200, db.wallet_totals())
         if path == "/api/trash" and method == "GET":
