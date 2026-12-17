@@ -152,6 +152,18 @@ def kirim(nomor, n):
         log.warning("stiker tidak terkirim (%s)", type(e).__name__)
 
 
+def sapa(nomor):
+    """Stiker sapaan untuk pengguna aktif, sekali seumur akun (sambutan anggota baru atau *menu* pertama)."""
+    try:
+        if db.setelan("stiker_sapa"):
+            return
+        db.setelan_set("stiker_sapa", "1")
+    except Exception as e:
+        log.warning("stiker sapaan dilewati (%s)", type(e).__name__)
+        return
+    kirim(nomor, SAPA)
+
+
 def _kirim(nomor, n):
     if not re.fullmatch(r"\d{8,15}", str(nomor or "")) or not aktif() or not wa.active():
         return

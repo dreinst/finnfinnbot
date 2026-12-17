@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta
 from functools import partial
 
-from . import ai, belajar, config, db, kode_masuk, ocr, orang, parse, stt, wa
+from . import ai, belajar, config, db, kode_masuk, ocr, orang, parse, stiker, stt, wa
 from . import teks_wa as tw
 
 log = logging.getLogger("finnfinn.wachat")
@@ -164,6 +164,18 @@ def balas(pesan, text, draft_id=None, daftar=False):
     if not daftar:  # angka hanya berarti pilihan kalau pesan Gufinn terakhir memang daftar kategori
         _pick_clear()
     pesan["balasan"].append(partial(_kirim_balasan, pesan["nomor"], pesan.get("reply_id"), text, draft_id))
+
+
+def balas_stiker(pesan, txs):
+    """Antrekan stiker untuk transaksi yang baru disimpan, dikirim sesudah balasan teks. Galat saat memilih tidak
+    boleh membatalkan simpan; aturan dan batasnya ada di stiker.py."""
+    try:
+        n = stiker.pilih(txs, hari_ini())
+    except Exception as e:
+        log.warning("stiker tidak dipilih (%s)", type(e).__name__)
+        return
+    if n:
+        pesan["balasan"].append(partial(stiker.kirim, pesan["nomor"], n))
 
 
 def _kirim_balasan(nomor, reply_id, text, draft_id=None):
@@ -318,6 +330,7 @@ def cmd_simpan(pesan, _arg):
     _pick_clear()
     log.info("draf %s disimpan jadi transaksi %s", d["id"], tx["id"])
     balas(pesan, tw.tersimpan(tx, hari_ini()))
+    balas_stiker(pesan, [tx])
 
 
 def cmd_simpan_semua(pesan, _arg):
@@ -333,6 +346,8 @@ def cmd_simpan_semua(pesan, _arg):
     if saved:
         _pick_clear()
     balas(pesan, tw.simpan_semua(saved, sisa, hari_ini()))
+    if saved:
+        balas_stiker(pesan, saved)
 
 
 def cmd_batal(pesan, _arg):
@@ -564,6 +579,8 @@ def kirim_sambutan(user_id):
         log.warning("sambutan anggota %s belum terkirim: %s", user_id, e)
         return False
     log.info("sambutan anggota %s dikirim", user_id)
+    with db.sebagai(user_id):
+        stiker.sapa(nomor[0])
     return True
 
 
@@ -580,6 +597,7 @@ def cmd_chat_baru(pesan, _arg):
 
 def cmd_bantuan(pesan, _arg):
     balas(pesan, tw.BANTUAN + (tw.BANTUAN_PEMILIK if db.uid() == db.PEMILIK else ""))
+    pesan["balasan"].append(partial(stiker.sapa, pesan["nomor"]))
 
 
 # ---------- orang (khusus pemilik) ----------
