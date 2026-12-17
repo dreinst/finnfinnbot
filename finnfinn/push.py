@@ -1,5 +1,7 @@
+import base64
 import json
 import logging
+import os
 import re
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -18,8 +20,50 @@ PERANGKAT_MAKS = 20  # per orang
 DRAF_JAM = 19  # pengingat draf menunggu paling cepat jam ini, sekali sehari
 
 
+_masalah = ""  # diisi periksa_kunci() saat startup; selama tidak kosong push dimatikan
+
+
 def enabled():
-    return bool(config.GUFINN_PUSH_PUBLIC_KEY and config.GUFINN_PUSH_PRIVATE_KEY)
+    return bool(config.GUFINN_PUSH_PUBLIC_KEY and config.GUFINN_PUSH_PRIVATE_KEY) and not _masalah
+
+
+def periksa_kunci():
+    """Dipanggil sekali saat startup. Kunci yang bukan sepasang (atau sub yang tidak sah) mematikan push dengan
+    peringatan di log, tanpa menghentikan server dan tanpa mencetak isi kunci → True kalau push siap atau memang mati."""
+    global _masalah
+    _masalah = _cek_kunci()
+    if _masalah:
+        log.warning("Push dimatikan: %s", _masalah)
+    return not _masalah
+
+
+def _cek_kunci():
+    pub, priv = config.GUFINN_PUSH_PUBLIC_KEY.strip(), config.GUFINN_PUSH_PRIVATE_KEY.strip()
+    if not pub and not priv:
+        return ""  # push memang tidak dipakai
+    if not pub or not priv:
+        return "hanya satu dari GUFINN_PUSH_PUBLIC_KEY dan GUFINN_PUSH_PRIVATE_KEY yang diisi"
+    try:
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from py_vapid import Vapid, VapidException
+    except ImportError:
+        return "pustaka pywebpush belum terpasang"
+    try:  # sama dengan cara pywebpush membaca kunci: jalur berkas, atau base64url mentah 32 byte atau DER
+        vv = Vapid.from_file(priv) if os.path.isfile(priv) else Vapid.from_string(priv)
+        turunan = base64.urlsafe_b64encode(
+            vv.public_key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)).rstrip(b"=").decode()
+    except Exception as e:  # pesan pustaka tidak dicetak, bisa memuat potongan kunci
+        return f"GUFINN_PUSH_PRIVATE_KEY tidak bisa dibaca ({type(e).__name__})"
+    if pub.rstrip("=").replace("+", "-").replace("/", "_") != turunan:
+        return "GUFINN_PUSH_PUBLIC_KEY bukan pasangan GUFINN_PUSH_PRIVATE_KEY"
+    sub = vapid_sub()
+    if sub is None:
+        return "GUFINN_ORIGIN bukan https://host dan GUFINN_PUSH_CONTACT kosong atau bukan email"
+    try:
+        vv.sign({"sub": sub, "aud": "https://web.push.apple.com"})
+    except VapidException:
+        return "klaim sub VAPID ditolak"
+    return ""
 
 
 def valid_endpoint(value):

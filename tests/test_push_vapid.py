@@ -147,3 +147,88 @@ class KirimTest(WaBase):
         self.assertEqual((st, out), (502, {"error": push.GAGAL_VAPID}))
         self.assertTrue(any("VAPID" in t for t in tampung))
         self.assertFalse(any(self.priv[:20] in t for t in tampung))
+
+
+class PeriksaKunciTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = (config.GUFINN_PUSH_PUBLIC_KEY, config.GUFINN_PUSH_PRIVATE_KEY, config.GUFINN_PUSH_CONTACT,
+                      config.GUFINN_ORIGIN, push._masalah)
+        config.GUFINN_ORIGIN, config.GUFINN_PUSH_CONTACT = ORIGIN, ""
+
+    def tearDown(self):
+        (config.GUFINN_PUSH_PUBLIC_KEY, config.GUFINN_PUSH_PRIVATE_KEY, config.GUFINN_PUSH_CONTACT,
+         config.GUFINN_ORIGIN, push._masalah) = self.saved
+
+    def periksa(self, pub, priv):
+        config.GUFINN_PUSH_PUBLIC_KEY, config.GUFINN_PUSH_PRIVATE_KEY = pub, priv
+        with mock.patch.object(push.log, "warning") as peringatan:
+            ok = push.periksa_kunci()
+        log = " ".join(c.args[0] % c.args[1:] for c in peringatan.call_args_list)
+        self.assertEqual(ok, not peringatan.called)  # gagal selalu memberi peringatan, berhasil tidak
+        for rahasia in (pub, priv):
+            if rahasia:
+                self.assertNotIn(rahasia[:16], log)
+        return ok, log
+
+    def test_tanpa_kunci_push_mati_tanpa_peringatan(self):
+        self.assertEqual(self.periksa("", ""), (True, ""))
+        self.assertFalse(push.enabled())
+
+    def test_hanya_satu_kunci(self):
+        ok, log = self.periksa("BAAA", "")
+        self.assertFalse(ok)
+        self.assertIn("hanya satu", log)
+        self.assertFalse(push.enabled())
+
+    @unittest.skipUnless(ADA_VAPID, "pywebpush tidak terpasang")
+    def test_sepasang_menyalakan_push(self):
+        pub, priv = pasangan_kunci()
+        self.assertEqual(self.periksa(pub, priv), (True, ""))
+        self.assertTrue(push.enabled())
+        # Publik dalam base64 standar berpadding dari kunci yang sama juga diterima.
+        standar = base64.b64encode(base64.urlsafe_b64decode(pub + "=")).decode()
+        self.assertTrue(self.periksa(standar, priv)[0])
+
+    @unittest.skipUnless(ADA_VAPID, "pywebpush tidak terpasang")
+    def test_bukan_sepasang_push_mati_tanpa_crash(self):
+        pub, _ = pasangan_kunci()
+        _, priv = pasangan_kunci()
+        ok, log = self.periksa(pub, priv)
+        self.assertFalse(ok)
+        self.assertIn("bukan pasangan", log)
+        self.assertFalse(push.enabled())
+
+    @unittest.skipUnless(ADA_VAPID, "pywebpush tidak terpasang")
+    def test_kunci_privat_rusak(self):
+        pub, _ = pasangan_kunci()
+        ok, log = self.periksa(pub, "bukan-kunci")
+        self.assertFalse(ok)
+        self.assertIn("tidak bisa dibaca", log)
+
+    @unittest.skipUnless(ADA_VAPID, "pywebpush tidak terpasang")
+    def test_origin_http_tanpa_kontak(self):
+        pub, priv = pasangan_kunci()
+        config.GUFINN_ORIGIN = "http://localhost:8080"
+        ok, log = self.periksa(pub, priv)
+        self.assertFalse(ok)
+        self.assertIn("GUFINN_ORIGIN", log)
+        config.GUFINN_PUSH_CONTACT = "admin@gufinn.example"
+        self.assertTrue(self.periksa(pub, priv)[0])
+
+
+@unittest.skipUnless(ADA_VAPID, "pywebpush tidak terpasang")
+class KunciMatiDiWebTest(WaBase):
+    def test_api_key_kosong_kalau_kunci_bukan_sepasang(self):
+        saved = (config.GUFINN_PUSH_PUBLIC_KEY, config.GUFINN_PUSH_PRIVATE_KEY, push._masalah)
+        self.addCleanup(lambda: setattr(push, "_masalah", saved[2]))
+        self.addCleanup(setattr, config, "GUFINN_PUSH_PRIVATE_KEY", saved[1])
+        self.addCleanup(setattr, config, "GUFINN_PUSH_PUBLIC_KEY", saved[0])
+        config.GUFINN_PUSH_PUBLIC_KEY = pasangan_kunci()[0]
+        config.GUFINN_PUSH_PRIVATE_KEY = pasangan_kunci()[1]
+        with self.assertLogs("finnfinn.push", "WARNING"):
+            push.periksa_kunci()
+        st, _, headers = self.http("POST", "/api/web/login", {"key": "kunci-web"}, {"Origin": ORIGIN})
+        sesi = {"Cookie": headers["Set-Cookie"].split(";", 1)[0], "Origin": ORIGIN}
+        self.assertEqual(self.http("GET", "/api/push/key", headers=sesi)[:2], (200, {"key": ""}))
+        body = {"endpoint": ENDPOINT, "keys": {"p256dh": P256DH, "auth": AUTH}}
+        self.assertEqual(self.http("POST", "/api/push/device", body, sesi)[:2], (503, {"error": "Notifikasi belum tersedia."}))
