@@ -1,7 +1,6 @@
 import { api as serverApi, ServerStore } from './store.js';
 import { DemoStore } from './gufinn-demo.js';
 import { openNotifications } from './gufinn-notifications.js';
-import { forecastHistoryStart, monthForecast } from './forecast.mjs';
 import { parseAmount, parseText } from './parse.js';
 import { scanReceipt, stopOcr } from './ocr.js';
 
@@ -18,8 +17,16 @@ let receiptUrl = '', draft = null, pending = false, toastTimer;
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
-const rp = (amount) => `Rp ${formatter.format(Math.abs(amount))}`;
+const rp = (amount) => `Rp\u00a0${formatter.format(Math.abs(amount))}`; // spasi tak terputus: Rp dan angka tetap sebaris
 const signed = (amount) => (amount < 0 ? '−' : amount > 0 ? '+' : '') + rp(amount);
+const minus = (amount) => (amount < 0 ? '−' : '') + rp(amount);
+// Label batang grafik: 214 rb, 1,9 jt, 1,3 M
+function short(amount) {
+  const unit = amount >= 1e9 ? [1e9, ' M'] : amount >= 1e6 ? [1e6, ' jt'] : amount >= 1e3 ? [1e3, ' rb'] : [1, ''];
+  const value = amount / unit[0];
+  const digits = unit[0] === 1 || value >= 100 ? 0 : 1;
+  return formatter.format(Number(value.toFixed(digits))) + unit[1];
+}
 const iso = (date) => date.toISOString().slice(0, 10);
 const localDate = () => {
   const parts = Object.fromEntries(jakarta.formatToParts().map(({ type, value }) => [type, value]));
@@ -104,30 +111,51 @@ function amounts(total) {
 function heading(name, subtitle) {
   return `<div class="grid"><h1>${name}</h1>${subtitle ? `<p class="muted">${subtitle}</p>` : ''}</div>`;
 }
-function forecastCard(forecast, compact = false) {
-  const title = compact ? '<h2>Proyeksi akhir bulan</h2>' : '<h2>Proyeksi arus kas akhir bulan</h2>';
-  if (!forecast) return `<section class="card grid">${title}
-    <p class="muted">Riwayat belum cukup untuk menghitung proyeksi. Catat pengeluaran pada beberapa hari berbeda agar polanya terlihat.</p></section>`;
-  const basis = forecast.months
-    ? `Rata-rata pengeluaran harian dari ${forecast.months} bulan sebelumnya.`
-    : `Rata-rata pengeluaran harian dari ${forecast.sampleDays} hari yang sudah lewat bulan ini.`;
+function lackingData(s) {
+  return s.hari_data < 14 ? `Belum cukup data (baru ${s.hari_data} hari)` : `Belum cukup data (baru ${s.hari_tercatat} hari tercatat)`;
+}
+// Satu definisi sisa dari GET /api/proyeksi (finnfinn/proyeksi.py): masuk dan keluar tercatat bulan ini termasuk
+// rencana, dikurangi perkiraan pengeluaran sisa hari. Hero Beranda, kartu ini, dan WhatsApp memakai angka yang sama.
+function sisaLabel(s) {
+  if (s.status === 'selesai') return 'Sisa akhir bulan';
+  return s.estimasi === null ? 'Sisa tercatat bulan ini' : 'Perkiraan sisa akhir bulan';
+}
+function planLine(s) {
+  if (!s.masuk_rencana && !s.keluar_rencana) return '';
+  const parts = [s.masuk_rencana && `+${rp(s.masuk_rencana)} masuk`, s.keluar_rencana && `−${rp(s.keluar_rencana)} keluar`].filter(Boolean);
+  return `<small>Termasuk rencana: ${parts.join(', ')}</small>`;
+}
+function forecastCard(s, compact = false) {
+  const title = '<h2>Proyeksi akhir bulan</h2>';
+  const link = compact ? '<a class="quiet forecast-link" href="#laporan">Lihat di Laporan</a>' : '';
+  if (s.status === 'selesai') return `<section class="card grid">${title}
+    <p class="muted">Bulan ini berakhir hari ini. Pengeluaran bulan ini ${rp(s.keluar)}, sisa ${minus(s.sisa)}.</p>${link}</section>`;
+  if (s.status === 'kurang') return `<section class="card grid">${title}
+    <p><strong>${lackingData(s)}</strong></p>
+    <p class="muted">Perkiraan muncul setelah 14 hari sejak catatan pertama dan paling sedikit 7 hari tercatat. Sampai saat itu sisa di atas belum dikurangi pengeluaran ${s.sisa_hari} hari lagi.</p>${link}</section>`;
+  const big = s.belanja_besar;
+  const bigTotal = big.reduce((sum, b) => sum + b.jumlah, 0);
   return `<section class="card grid">${title}
+    ${s.status === 'kasar' ? '<p><span class="check">Perkiraan kasar</span></p>' : ''}
     <div class="summary">
-      <div class="compact"><small>Perkiraan pengeluaran</small><strong>${rp(forecast.estimatedExpense)}</strong></div>
-      <div class="compact"><small>Perkiraan selisih</small><strong>${signed(forecast.estimatedNet)}</strong></div>
+      <div class="compact"><small>Perkiraan pengeluaran</small><strong>${rp(s.perkiraan_keluar)}</strong></div>
+      <div class="compact"><small>Perkiraan sisa</small><strong>${minus(s.sisa)}</strong></div>
     </div>
-    ${compact ? '<a class="quiet forecast-link" href="#laporan">Lihat di Laporan</a>' : `<p class="muted">${forecast.remaining ? basis : 'Bulan ini berakhir hari ini.'} Selisih memakai pemasukan yang sudah tercatat sampai hari ini.</p>`}
+    <p class="muted">Rata-rata ${rp(s.rata_harian)} per hari dari ${s.hari_sampel} hari terakhir, tanpa belanja besar. Dikali ${s.sisa_hari} hari lagi: ${rp(s.estimasi)}.</p>
+    ${big.length ? `<div class="grid basis"><small>Belanja besar tidak dirata-rata (${rp(bigTotal)})</small>${(compact ? [...big].sort((a, b) => b.jumlah - a.jumlah).slice(0, 2) : big).map((b) =>
+      `<div class="spread"><span>${esc(b.catatan)} <small>${esc(humanDate(b.tanggal))}</small></span><span class="value">${rp(b.jumlah)}</span></div>`).join('')}
+      ${compact && big.length > 2 ? `<small>dan ${big.length - 2} lainnya</small>` : ''}</div>` : ''}
+    ${s.tanpa_rata.length ? `<small>Tidak dirata-rata karena sudah dicatat sebagai rencana: ${esc(s.tanpa_rata.join(', '))}.</small>` : ''}
+    ${link}
   </section>`;
 }
-function home(rows, forecast) {
-  const t = totals(rows);
-  const diff = t.masuk - t.keluar;
+function home(rows, s) {
   return `<div class="stack">
     ${heading('Halo, ' + esc(state.user.nama || 'Pemilik'), monthLabel(state.month))}
-    <section class="hero card grid"><h2>Selisih bulan ini</h2><p class="amount">${diff < 0 ? '−' : ''}${rp(diff)}</p>${amounts(t)}</section>
+    <section class="hero card grid"><h2>${sisaLabel(s)}</h2><p class="amount">${minus(s.sisa)}</p>${amounts(s)}${planLine(s)}</section>
     ${state.drafts.length ? `<button class="card spread wa-card" type="button" data-wa-drafts>
       <strong>${state.drafts.length} draf perlu dicek, dari WhatsApp</strong><span aria-hidden="true">›</span></button>` : ''}
-    ${forecastCard(forecast, true)}
+    ${forecastCard(s, true)}
     <div class="spread"><h2>Transaksi terbaru</h2><a class="quiet" href="#arus-kas">Lihat semua</a></div>
     ${items(rows.slice(0, 5))}
     <section class="card spread"><p>WhatsApp</p>
@@ -217,38 +245,55 @@ function receivableForm(row) {
   };
 }
 
-function report(rows, forecast, showForecast) {
+function report(rows, s) {
+  const now = localDate();
   const t = totals(rows);
   const groups = new Map();
   const categories = new Map();
-  const now = localDate();
-  const week = Math.floor((Number(now.slice(8)) - 1) / 7);
+  let plannedTotal = 0;
   const year = state.month.slice(0, 4);
   const monthMode = state.period === 'a-month';
-  const keys = monthMode
-    ? Array.from({ length: Math.ceil(Number(monthEnd(state.month).slice(8)) / 7) }, (_, i) => String(i * 7 + 1))
-    : Array.from({ length: now.startsWith(year) ? Number(now.slice(5, 7)) : 12 }, (_, i) => String(i + 1));
+  const last = Number(monthEnd(state.month).slice(8));
   for (const tx of rows) {
     if (tx.jenis !== 'keluar') continue;
-    const key = monthMode ? 1 + Math.floor((Number(tx.tanggal.slice(8)) - 1) / 7) * 7 : Number(tx.tanggal.slice(5, 7));
-    groups.set(String(key), (groups.get(String(key)) || 0) + tx.jumlah);
-    categories.set(tx.kategori, (categories.get(tx.kategori) || 0) + tx.jumlah);
+    const key = String(monthMode ? 1 + Math.floor((Number(tx.tanggal.slice(8)) - 1) / 7) * 7 : Number(tx.tanggal.slice(5, 7)));
+    const group = groups.get(key) || { done: 0, plan: 0 };
+    // rencana (bertanggal sesudah hari ini) digambar terpisah dan tidak dihitung sebagai realisasi
+    if (tx.tanggal > now) { group.plan += tx.jumlah; plannedTotal += tx.jumlah; }
+    else { group.done += tx.jumlah; categories.set(tx.kategori, (categories.get(tx.kategori) || 0) + tx.jumlah); }
+    groups.set(key, group);
   }
-  const max = Math.max(1, ...groups.values());
-  const high = monthMode ? (now.startsWith(state.month) ? String(1 + 7 * week) : '') : (now.startsWith(year) ? String(Number(now.slice(5, 7))) : '');
+  const shown = now.startsWith(year) ? Math.max(Number(now.slice(5, 7)), ...[...groups.keys()].map(Number)) : 12;
+  const keys = monthMode
+    ? Array.from({ length: Math.ceil(last / 7) }, (_, i) => String(i * 7 + 1))
+    : Array.from({ length: shown }, (_, i) => String(i + 1));
+  const max = Math.max(1, ...[...groups.values()].map((g) => g.done + g.plan));
+  const label = (key) => {
+    if (!monthMode) return new Intl.DateTimeFormat('id-ID', { month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2000, Number(key) - 1, 1)));
+    const end = Math.min(Number(key) + 6, last);
+    return end > Number(key) ? `${key}-${end}` : key;
+  };
+  const current = (key) => monthMode
+    ? now.startsWith(state.month) && Number(now.slice(8)) >= Number(key) && Number(now.slice(8)) < Number(key) + 7
+    : now.startsWith(year) && Number(now.slice(5, 7)) === Number(key);
   return `<div class="stack">${heading('Laporan')}
     <div class="actions">${monthInput()}<label>Kelompok<select id="period">
       <option value="a-month" ${monthMode ? 'selected' : ''}>Bulan</option><option value="a-year" ${monthMode ? '' : 'selected'}>Tahun</option></select></label></div>
-    <section class="hero card grid"><h2>${monthMode ? monthLabel(state.month) : year}</h2>${amounts(t)}</section>
-    ${showForecast ? forecastCard(forecast) : ''}
+    <section class="hero card grid"><h2>${monthMode ? monthLabel(state.month) : year}</h2>${amounts(t)}${s ? planLine(s) : ''}</section>
+    ${s ? forecastCard(s) : ''}
     <section class="card grid"><h2>Pengeluaran per ${monthMode ? 'minggu' : 'bulan'}</h2>
-      <div class="chart">${keys.map((key) => {
-        const amount = groups.get(key) || 0;
-        const name = monthMode ? key : new Intl.DateTimeFormat('id-ID', { month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2000, Number(key) - 1, 1)));
-        return `<div class="bar-group" title="${esc(name)}: ${rp(amount)}"><div class="bar-track"><div aria-hidden="true" class="bar ${key === high ? 'current' : ''}" style="height:${Math.max(amount ? 4 : 0, 100 * amount / max)}%"></div></div><small>${esc(name)}</small><span class="sr-only">${rp(amount)}</span></div>`;
-      }).join('')}</div></section>
+      <div class="chart" role="list">${keys.map((key) => {
+        const g = groups.get(key) || { done: 0, plan: 0 };
+        const name = label(key);
+        const read = `${monthMode ? 'Tanggal ' : ''}${name}: ${rp(g.done)}${g.plan ? `, rencana ${rp(g.plan)}` : ''}`;
+        return `<div class="bar-group" role="listitem" aria-label="${esc(read)}"><span class="bar-value" aria-hidden="true">${g.done ? short(g.done) : g.plan ? '' : '0'}${g.plan ? `<small>+${short(g.plan)}</small>` : ''}</span>
+          <div class="bar-track" aria-hidden="true">${g.plan ? `<div class="bar plan" style="height:${Math.max(4, 100 * g.plan / max)}%"></div>` : ''}<div class="bar ${current(key) ? 'current' : ''}" style="height:${g.done ? Math.max(4, 100 * g.done / max) : 0}%"></div></div>
+          <small aria-hidden="true">${esc(name)}</small></div>`;
+      }).join('')}</div>
+      <small>${monthMode ? 'Rentang tanggal di bawah batang. ' : ''}${plannedTotal ? 'Batang bergaris adalah rencana, belum terjadi.' : ''}</small></section>
     <section class="card grid"><h2>Per kategori</h2>${categories.size ? [...categories].sort((a,b) => b[1]-a[1]).map(([name, amount]) =>
-      `<div class="spread"><span>${esc(name)}</span><strong class="value">${rp(amount)}</strong></div>`).join('') : '<p class="muted">Belum ada pengeluaran pada periode ini.</p>'}</section>
+      `<div class="spread"><span>${esc(name)}</span><strong class="value">${rp(amount)}</strong></div>`).join('') : '<p class="muted">Belum ada pengeluaran pada periode ini.</p>'}
+      ${plannedTotal ? `<small>Rencana ${rp(plannedTotal)} belum termasuk.</small>` : ''}</section>
   </div>`;
 }
 async function render() {
@@ -290,19 +335,18 @@ async function render() {
     const year = state.month.slice(0, 4);
     const start = yearly ? year + '-01-01' : state.month + '-01';
     const end = yearly ? year + '-12-31' : monthEnd(state.month);
-    const [data, drafts] = await Promise.all([
-      store.list(showForecast ? forecastHistoryStart(today) : start, end),
-      view === 'beranda' && !demo ? api('GET', '/api/drafts') : []
+    const [rows, drafts, summary] = await Promise.all([
+      store.list(start, end),
+      view === 'beranda' && !demo ? api('GET', '/api/drafts') : [],
+      showForecast ? api('GET', `/api/proyeksi?hari=${today}`) : null
     ]);
-    const rows = showForecast ? data.filter((tx) => tx.tanggal >= start) : data;
-    const forecast = showForecast ? monthForecast(data, today, end) : null;
     if (current !== state.draw) return;
     state.index = new Map(rows.map((tx) => [String(tx.id), tx]));
     if (view === 'beranda') {
       state.drafts = drafts;
-      slot.innerHTML = home(rows, forecast);
+      slot.innerHTML = home(rows, summary);
     }
-    if (view === 'laporan') slot.innerHTML = report(rows, forecast, showForecast);
+    if (view === 'laporan') slot.innerHTML = report(rows, summary);
     if (view === 'arus-kas') {
       slot.innerHTML = `<div class="stack">${heading('Arus Kas')}<div class="grid">${monthInput()}
         <label>Cari transaksi<input id="search" type="search" placeholder="Nama, kategori, atau jumlah"></label></div>

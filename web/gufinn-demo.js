@@ -1,4 +1,5 @@
 import { SEED } from './store.js';
+import { monthSummary } from './forecast.mjs';
 
 const KEY = 'gufinn-demo-v1';
 const TRASH_DAYS = 30 * 86_400_000;
@@ -83,6 +84,8 @@ export class DemoStore {
 
   async api(method, url, body) {
     if (method === 'GET' && url === '/api/me') return { mode: 'owner', nama: 'Penguji' };
+    const forecast = /^\/api\/proyeksi\?hari=(\d{4}-\d{2}-\d{2})$/.exec(url);
+    if (method === 'GET' && forecast) return monthSummary(this.data.entries.filter((tx) => !tx.deleted_at), forecast[1]);
     if (method === 'GET' && url === '/api/wallets') {
       const totals = new Map();
       for (const tx of this.data.entries) {

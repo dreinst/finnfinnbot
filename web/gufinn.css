@@ -218,10 +218,15 @@ dialog::backdrop { background: #0009; backdrop-filter: blur(3px); }
 .proof { min-height: 38px; border-radius: 12px; padding: 9px 12px; background: var(--base); overflow-wrap: anywhere; }
 .receipt { width: 100%; max-height: 260px; object-fit: contain; background: var(--base); border-radius: 12px; }
 .chart { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 6px; align-items: end; }
-.bar-group { display: grid; gap: 7px; text-align: center; }
-.bar-track { height: 96px; display: flex; align-items: end; }
-.bar { width: 100%; border-radius: 5px 5px 2px 2px; background: var(--line); }
+.bar-group { display: grid; gap: 6px; text-align: center; min-width: 0; }
+.bar-value { display: grid; min-height: 34px; align-content: end; font: 600 12px/1.3 Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar-value small { font-size: 11px; font-weight: 500; }
+.bar-track { height: 96px; display: flex; flex-direction: column; justify-content: flex-end; }
+.bar { width: 100%; flex: none; border-radius: 5px 5px 2px 2px; background: #4a524a; }
 .bar.current { background: var(--lime); }
+.bar.plan { border: 1px dashed var(--muted); border-bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 5px, #ffffff14 5px 9px); border-radius: 5px 5px 0 0; }
+.bar.plan + .bar { border-radius: 0 0 2px 2px; }
+.basis { padding-top: 10px; border-top: 1px solid var(--line); }
 .toast { position: fixed; z-index: 10; bottom: 86px; left: 50%; transform: translateX(-50%); margin: 0; padding: 10px 16px; background: var(--text); color: var(--base); width: max-content; max-width: calc(100% - 36px); border-radius: 14px; }
 @media (max-width: 390px) {
   .shell { padding-left: 16px; padding-right: 16px; }

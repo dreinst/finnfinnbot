@@ -1,24 +1,35 @@
+// Paritas web/forecast.mjs (mode demo) dengan finnfinn/proyeksi.py lewat tests/fixtures/proyeksi.json.
+// Berkas kasus ditulis oleh python -m tests.test_proyeksi --tulis dan dicek ulang oleh tes Python.
+// Jalankan: node tests/forecast.mjs
 import assert from 'node:assert/strict';
-import { forecastHistoryStart, monthForecast } from '../web/forecast.mjs';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { forecastHistoryStart, monthSummary, round1000 } from '../web/forecast.mjs';
 
-const payment = (tanggal, jumlah, jenis = 'keluar') => ({ tanggal, jumlah, jenis });
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const cases = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'proyeksi.json'), 'utf8'));
+
+const iso = (n) => new Date(n * 86_400_000).toISOString().slice(0, 10);
+const num = (day) => Date.parse(day + 'T00:00:00Z') / 86_400_000;
+const tx = (tanggal, jumlah, o) => ({ tanggal, jumlah, jenis: o.jenis || 'keluar', kategori: o.kategori || 'Makanan & Minuman',
+  subkategori: o.sub || 'Makan di luar', catatan: o.catatan || '' });
+
+// sama dengan luaskan() di tests/test_proyeksi.py
+function expand(recipe) {
+  const out = [];
+  for (const r of recipe) {
+    if (r[0] === 'tx') { out.push(tx(r[1], r[2], r[3])); continue; }
+    for (let d = num(r[1]); d <= num(r[2]); d++) {
+      const day = iso(d);
+      if (r[0] === 'harian') out.push(tx(day, r[3], r[4]));
+      else if (Number(day.slice(8)) === r[3]) out.push(tx(day, r[4], r[5]));
+    }
+  }
+  return out;
+}
 
 assert.equal(forecastHistoryStart('2027-01-15'), '2026-10-01');
-assert.equal(monthForecast([payment('2027-01-13', 50_000)], '2027-01-15', '2027-01-31'), null);
-
-const dates = ['2026-11-01', '2026-11-05', '2026-11-28'];
-const previous = [
-  ...dates.map((day) => payment(day, 300_000)),
-  payment('2027-01-01', 2_500_000, 'masuk'),
-  payment('2027-01-03', 600_000),
-  payment('2027-01-25', 4_000_000, 'masuk'),
-  payment('2027-01-27', 999_999)
-];
-assert.deepEqual(monthForecast(previous, '2027-01-15', '2027-01-31'), {
-  spent: 600_000, estimatedExpense: 1_080_000, estimatedNet: 1_420_000, remaining: 16, months: 1, sampleDays: 30
-});
-
-const recent = ['2028-02-01', '2028-02-04', '2028-02-05'].map((day) => payment(day, 30_000));
-assert.equal(monthForecast(recent, '2028-02-10', '2028-02-29').estimatedExpense, 280_000);
-assert.equal(monthForecast(recent, '2028-02-29', '2028-02-29').estimatedNet, -90_000);
-console.log('Proyeksi: data minim, pergantian tahun, bulan kabisat, dan transaksi mendatang lulus.');
+assert.deepEqual([1499, 1500, -1500, -1499, 0].map(round1000), [1000, 2000, -2000, -1000, 0]);
+for (const c of cases) assert.deepEqual(monthSummary(expand(c.resep), c.hari, c.pertama), c.hasil, c.nama);
+console.log(`Proyeksi: ${cases.length} kasus sama dengan proyeksi.py (3 hari data, tengah bulan, belanja besar, 29 Feb, tanggal 31, pergantian tahun).`);
