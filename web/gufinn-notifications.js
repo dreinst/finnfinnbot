@@ -1,5 +1,17 @@
 const supported = () => 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
-const registration = () => navigator.serviceWorker.register('/gufinn-sw.js', { scope: '/gufinn' });
+const registration = () => navigator.serviceWorker.register('/gufinn-sw.js', { scope: '/gufinn' })
+  .then(() => navigator.serviceWorker.ready);
+// Service worker didaftarkan saat halaman dimuat. Begitu tombol Aktifkan diketuk, subscribe langsung dipanggil dari
+// ketukan itu tanpa menunggu pendaftaran dulu (Safari di iPhone hanya mengizinkan push dari gestur pengguna).
+let ready = null;
+const loading = supported() && !/^\/gufinn-test\/?$/.test(location.pathname)
+  ? registration().then((reg) => (ready = reg)).catch(() => null) : Promise.resolve(null);
+
+// Kunci publik VAPID (base64url, base64 biasa juga diterima) → byte mentah untuk applicationServerKey.
+function keyBytes(text) {
+  const b64 = text.trim().replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(b64 + '='.repeat((4 - b64.length % 4) % 4)), (c) => c.charCodeAt(0));
+}
 const JENIS = { pemasukan: 'Pemasukan dicatat', pengeluaran: 'Pengeluaran dicatat', piutang: 'Piutang jatuh tempo',
   draf: 'Draf WhatsApp menunggu' };
 const SALURAN = { whatsapp: 'WhatsApp', push: 'Push di perangkat' };
@@ -82,19 +94,14 @@ export function openNotifications({ open, api, notify, demo }) {
   enable.onclick = async () => {
     enable.disabled = true;
     try {
-      const permission = await Notification.requestPermission();
-      if (permission !== 'granted') {
-        status.textContent = 'Izin notifikasi belum diberikan.';
-        return;
-      }
-      const reg = await registration();
-      const ready = reg.active ? reg : await navigator.serviceWorker.ready;
-      device = await ready.pushManager.getSubscription() ||
-        await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      // subscribe sendiri meminta izin notifikasi kalau belum diberikan, jadi ia yang pertama dipanggil dari ketukan.
+      const reg = ready || await loading || await registration();
+      device = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
       await api('POST', '/api/push/device', device.toJSON());
       display(true);
     } catch (error) {
-      status.textContent = error.message || 'Notifikasi belum dapat diaktifkan.';
+      status.textContent = error.name === 'NotAllowedError' || Notification.permission === 'denied'
+        ? 'Izin notifikasi belum diberikan.' : error.message || 'Notifikasi belum dapat diaktifkan.';
     } finally {
       enable.disabled = false;
     }
