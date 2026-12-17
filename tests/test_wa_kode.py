@@ -175,6 +175,36 @@ class KodeMasukTest(WaBase):
         self.assertIsNone(self.baris()[0]["used_at"])  # kode tidak dipakai oleh permintaan yang ditolak
         self.assertEqual(self.masuk(kode, ip="10.9.3.2")[0], 200)
 
+    def test_kode_benar_tidak_memakan_jatah_ip(self):
+        kode = self.kode(db.PEMILIK)
+        for i in range(web.KODE_BATAS_IP - 1):
+            self.assertEqual(self.masuk(self.salah(kode), ip="10.9.7.1", nomor=ASING)[0], 401)
+        self.assertEqual(self.masuk(kode, ip="10.9.7.1")[0], 200)  # jatah terakhir dipakai lalu dikembalikan
+        self.assertEqual(self.masuk("12345678", ip="10.9.7.1", nomor=ASING)[0], 401)  # jatah ke-30
+        self.assertEqual(self.masuk("12345678", ip="10.9.7.1", nomor=ASING)[0], 429)
+
+    def test_tebakan_serentak_dari_satu_ip_tidak_melewati_batas(self):
+        n = web.KODE_BATAS_IP + 10
+        with concurrent.futures.ThreadPoolExecutor(n) as pool:
+            hasil = list(pool.map(lambda i: self.masuk(f"{i:08d}", ip="10.9.9.1", nomor=ASING)[0], range(n)))
+        self.assertEqual(sorted(hasil), [401] * web.KODE_BATAS_IP + [429] * 10)
+
+    def test_salah_lima_kali_lalu_minta_kode_baru_dari_ip_sama(self):
+        """Kode hangus sesudah 5 tebakan salah, tetapi IP yang sama tidak terkunci: minta kode baru lalu masuk."""
+        kode = self.kode(self.A)
+        ip = "10.9.8.1"
+        for _ in range(kode_masuk.GAGAL_MAKS):
+            self.assertEqual(self.masuk(self.salah(kode), u=self.A, ip=ip)[0], 401)
+        self.assertEqual(self.masuk(kode, u=self.A, ip=ip)[0], 401)  # hangus
+        st, _, _ = self.http("POST", "/api/web/wa-link", body={"nomor": "0811 1111 1111"},
+                             headers={"Origin": ORIGIN, "X-Forwarded-For": ip})
+        self.assertEqual(st, 200)
+        wa.wait_idle()
+        teks = [m["text"] for m in self.waha.sent if m["chatId"] == NA + "@c.us"][-1]
+        st, _, headers = self.masuk("".join(KODE.search(teks).groups()), u=self.A, ip=ip)
+        self.assertEqual(st, 200)
+        self.assertEqual(self.nama(headers), "Ani")
+
     def test_tebakan_dari_banyak_ip_tidak_menutup_kode_orang_lain(self):
         """Dulu batas global 30 per 15 menit ikut menghitung kode benar, jadi 30 tebakan mengunci semua orang."""
         kp, ka = self.kode(db.PEMILIK), self.kode(self.A)

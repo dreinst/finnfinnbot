@@ -60,9 +60,10 @@ _windows = {}  # key → deque waktu permintaan (batas per jendela, misalnya 3 p
 _lock = threading.Lock()
 WA_LINK_REPLY = "Kalau nomor itu terdaftar, tautan dan kode masuk sudah dikirim lewat WhatsApp."
 KODE_SALAH = "Kode salah atau sudah tidak berlaku. Minta kode baru lewat WhatsApp."  # salah, kedaluwarsa, terpakai: sama
-# Batas percobaan kode 8 angka per IP per 15 menit. Batas tebakan per kode ada di kode_masuk.GAGAL_MAKS. Tidak ada
-# batas global: batas itu ikut menghitung kode benar, jadi penyerang tanpa login bisa menutup jalur kode semua orang.
-KODE_BATAS_IP = 5
+# Batas tebakan kode yang salah per IP per 15 menit, pengaman semprot lintas nomor. Kode benar tidak memakan jatah.
+# Batas tebakan per kode ada di kode_masuk.GAGAL_MAKS. Tidak ada batas global: batas itu ikut menghitung kode benar,
+# jadi penyerang tanpa login bisa menutup jalur kode semua orang.
+KODE_BATAS_IP = 30
 
 
 def validate_init_data(init_data, bot_token):
@@ -121,6 +122,15 @@ def _window(key, limit, seconds):
             return False
         q.append(now)
         return True
+
+
+def _window_kembalikan(key):
+    """Kembalikan satu jatah _window (misalnya percobaan yang ternyata benar). Yang dibuang catatan terbaru; kalau itu
+    milik permintaan serentak lain, jumlahnya tetap sama dan waktunya hanya bergeser sedikit."""
+    with _lock:
+        q = _windows.get(key)
+        if q:
+            q.pop()
 
 
 def _tx_error(tx, leaves):
@@ -327,7 +337,9 @@ class Handler(BaseHTTPRequestHandler):
             log.info("permintaan tautan masuk lewat WhatsApp")
             return self._json(200, {"ok": True, "pesan": WA_LINK_REPLY})
         if path == "/api/web/wa-kode":
-            # Batas IP dihitung sebelum kode diperiksa, jadi tebakan benar dan salah dari satu IP sama-sama memakai jatah.
+            # Jatah IP dipesan sebelum kode diperiksa (permintaan serentak tidak bisa melewati batas), lalu dikembalikan
+            # kalau kodenya benar. Jadi hanya percobaan gagal yang menghabiskan jatah. Kode benar dari IP yang jatahnya
+            # sudah habis tetap ditolak: kalau diperiksa juga, batas ini tidak lagi menahan tebakan sama sekali.
             if not _window(("wa-kode-ip", ip), KODE_BATAS_IP, 900):
                 return self._json(429, {"error": "Terlalu banyak percobaan kode. Coba lagi dalam 15 menit."})
             body = self._body()
@@ -341,6 +353,7 @@ class Handler(BaseHTTPRequestHandler):
             user_id = kode_masuk.pakai(orang.uid_nomor(nomor), body.get("kode"))
             if user_id is None:
                 return self._json(401, {"error": KODE_SALAH})
+            _window_kembalikan(("wa-kode-ip", ip))
             log.info("masuk web lewat kode WhatsApp")
             return self._json(200, {"ok": True}, cookie=self._start_session(user_id))
         if not _window(("wa-login-ip", ip), 10, 900):
