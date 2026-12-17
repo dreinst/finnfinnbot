@@ -49,3 +49,5 @@ WAHA_SESSION = os.environ.get("WAHA_SESSION", "") or "gufinn"
 WA_HMAC = os.environ.get("WA_HMAC", "")
 WA_OWNERS = [n for n in (nomor_wa(x) for x in os.environ.get("WA_OWNERS", "").split(",")) if n]
 WA_STT = os.environ.get("WA_STT", "on").lower() not in ("off", "0", "false", "no")
+# Folder stiker WebP (01.webp sampai 36.webp) di volume data. Tidak ada folder atau berkas: stiker dilewati.
+GUFINN_STIKER_DIR = os.environ.get("GUFINN_STIKER_DIR", "/data/stiker")
