@@ -709,7 +709,8 @@ class Handler(BaseHTTPRequestHandler):
             device = con.execute("SELECT * FROM push_devices WHERE endpoint=? AND user_id=?", (endpoint, db.uid())).fetchone()
             if device is None:
                 return self._json(404, {"error": "Aktifkan notifikasi di perangkat ini dulu."})
-            return self._json(200, {"ok": True}) if push.send(device, "test") else self._json(502, {"error": "Notifikasi uji belum terkirim."})
+            ok, alasan = push.kirim(device, "test")
+            return self._json(200, {"ok": True}) if ok else self._json(502, {"error": alasan or "Notifikasi uji belum terkirim."})
         if method != "POST":
             return self._json(404, {"error": "tidak ditemukan"})
         data = push.subscription(body)

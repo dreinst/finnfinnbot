@@ -57,7 +57,35 @@ def remove(endpoint, user_id=None):
         db.connect().execute("DELETE FROM push_devices WHERE endpoint=? AND user_id=?", (endpoint, user_id))
 
 
+def vapid_sub():
+    """Klaim sub VAPID → 'mailto:alamat' (dari GUFINN_PUSH_CONTACT) atau 'https://host' dari GUFINN_ORIGIN, atau None.
+
+    py_vapid menolak sub dengan port atau path, dan penyedia push (Apple) menolak token tanpa sub yang sah."""
+    kontak = config.GUFINN_PUSH_CONTACT
+    if kontak:
+        alamat = kontak[7:] if kontak.lower().startswith("mailto:") else kontak
+        if re.fullmatch(r"[^@\s:/<>]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", alamat):
+            return "mailto:" + alamat
+    try:
+        url = urlsplit(config.GUFINN_ORIGIN)
+        host = url.hostname
+    except ValueError:
+        return None
+    if url.scheme != "https" or not host or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
+        return None
+    return "https://" + host
+
+
+GAGAL_VAPID = "Kunci atau identitas notifikasi di server belum benar. Minta pemilik memeriksa pengaturan push."
+
+
 def send(row, kind):
+    return kirim(row, kind)[0]
+
+
+def kirim(row, kind):
+    """Kirim satu push → (berhasil, alasan gagal dalam bahasa Indonesia atau '')."""
+    from py_vapid import VapidException
     from pywebpush import WebPushException, webpush
     from requests import RequestException, Session
 
@@ -67,7 +95,11 @@ def send(row, kind):
 
     endpoint = row["endpoint"]
     if not valid_endpoint(endpoint):
-        return False
+        return False, "Alamat notifikasi tidak didukung."
+    sub = vapid_sub()
+    if sub is None:
+        log.warning("Push tidak dikirim: GUFINN_ORIGIN bukan https://host dan GUFINN_PUSH_CONTACT kosong atau tidak sah")
+        return False, GAGAL_VAPID
     title, body, target = PAYLOADS[kind]
     try:
         with PushSession() as transport:
@@ -75,19 +107,30 @@ def send(row, kind):
                 subscription_info={"endpoint": endpoint, "keys": {"p256dh": row["p256dh"], "auth": row["auth"]}},
                 data=json.dumps({"title": title, "body": body, "target": target}),
                 vapid_private_key=config.GUFINN_PUSH_PRIVATE_KEY,
-                vapid_claims={"sub": config.GUFINN_ORIGIN},
+                vapid_claims={"sub": sub},
                 timeout=5, ttl=1800, requests_session=transport,
             )
-        return 200 <= response.status_code < 300
+        if 200 <= response.status_code < 300:
+            return True, ""
+        log.warning("Pengiriman push gagal (%s)", response.status_code)
+        return False, f"Layanan push menolak kiriman (kode {response.status_code})."
+    except VapidException:
+        # Jangan cetak pesan pustakanya: bisa memuat isi klaim. Kuncinya sendiri tidak pernah dicatat.
+        log.warning("Pengiriman push ditolak pustaka VAPID: kunci privat atau klaim sub tidak sah")
+        return False, GAGAL_VAPID
     except WebPushException as error:
         code = error.response.status_code if error.response is not None else None
         if code in (404, 410):
             remove(endpoint)
-        else:
-            log.warning("Pengiriman push gagal (%s)", code)
-    except (RequestException, ValueError):
-        log.warning("Pengiriman push gagal")
-    return False
+            return False, "Perangkat ini sudah tidak terdaftar di layanan push. Aktifkan ulang notifikasi."
+        log.warning("Pengiriman push gagal (%s)", code)
+        return False, f"Layanan push menolak kiriman (kode {code})." if code else "Notifikasi uji belum terkirim."
+    except RequestException:
+        log.warning("Pengiriman push gagal: layanan push tidak bisa dihubungi")
+        return False, "Layanan push tidak bisa dihubungi. Coba lagi nanti."
+    except (ValueError, TypeError) as error:  # kunci privat rusak, dibaca oleh py_vapid
+        log.warning("Pengiriman push gagal (%s)", type(error).__name__)
+        return False, GAGAL_VAPID
 
 
 def tick(now):
