@@ -556,6 +556,12 @@ Kirim teks, foto struk, atau pesan suara. Contoh: *kopi 38rb gopay*
 *masuk* / *keluar* balik jenis
 Balas kartu draf tertentu untuk mengubah draf itu saja.
 
+*Tanya Gufinn*
+Tanya langsung, misalnya:
+*apa yang paling boros bulan ini?*
+*bandingkan minggu ini dan lalu*
+*chat baru* hapus konteks AI
+
 *Lainnya*
 *draf* lihat draf yang menunggu
 *ok semua* simpan semua yang siap
@@ -575,6 +581,10 @@ PETUNJUK = """Aku belum menemukan nominalnya 🙈
 Contoh: *kopi 38rb gopay*
 atau kirim foto struk.
 Ketik *menu* untuk semua perintah."""
+AI_GAGAL = """Aku lagi kesulitan menjawab lewat AI.
+Coba beberapa saat lagi ya.
+Untuk mencatat, kirim *kopi 38rb gopay*."""
+AI_CHAT_BARU = "Konteks AI sudah dihapus. Kita mulai percakapan baru."
 
 ANGKA_SAJA = """Angka saja belum cukup.
 Kirim seperti *kopi 25rb*, atau balas *kategori* dulu kalau mau memilih kategori."""

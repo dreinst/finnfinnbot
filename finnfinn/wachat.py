@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta
 from functools import partial
 
-from . import belajar, config, db, kode_masuk, ocr, orang, parse, stt, wa
+from . import ai, belajar, config, db, kode_masuk, ocr, orang, parse, stt, wa
 from . import teks_wa as tw
 
 log = logging.getLogger("finnfinn.wachat")
@@ -58,11 +58,12 @@ PERINTAH = {
     "minggu": ("minggu ini", "laporan minggu ini", "laporan mingguan"),
     "bulan": ("bulan ini", "laporan bulan ini", "laporan bulanan"),
     "link": ("masuk web", "link", "tautan", "login", "link masuk", "tautan masuk", "web"),
+    "chat_baru": ("chat baru", "percakapan baru", "lupakan percakapan"),
     "bantuan": ("bantuan", "menu", "help", "tolong", "?", "perintah"),
 }
 DENGAN_ARG = {"ubah": "ubah", "ganti": "ubah", "edit": "ubah", "kategori": "kategori", "dompet": "dompet"}
 FRASA = {f: k for k, v in PERINTAH.items() for f in v}
-COCOK_PERSIS = {"simpan", "simpan_semua", "batal", "hapus", "urungkan", "masuk", "keluar"}
+COCOK_PERSIS = {"simpan", "simpan_semua", "batal", "hapus", "urungkan", "masuk", "keluar", "chat_baru"}
 BOLEH_TIPO = [f for f, k in FRASA.items() if len(f) >= 4 and k not in COCOK_PERSIS]
 KOSONGKAN_DOMPET = {"kosong", "hapus", "tanpa", "-"}
 
@@ -572,6 +573,11 @@ def cmd_link(pesan, _arg):
     balas(pesan, _teks_tautan_masuk())
 
 
+def cmd_chat_baru(pesan, _arg):
+    ai.reset_history()
+    balas(pesan, tw.AI_CHAT_BARU)
+
+
 def cmd_bantuan(pesan, _arg):
     balas(pesan, tw.BANTUAN + (tw.BANTUAN_PEMILIK if db.uid() == db.PEMILIK else ""))
 
@@ -839,8 +845,43 @@ def _draf_suara(pesan, teks):
         balas(pesan, tw.suara_tanpa_nominal(tw.kutipan(teks)))
 
 
+AWALAN_AI = re.compile(
+    r"^(?:apa|apakah|berapa|kenapa|mengapa|bagaimana|bandingkan|analisis|analisa|jelaskan|halo|hai|hei|pagi|siang|sore|malam)\b", re.I)
+
+
+def perlu_ai(pesan, teks):
+    """Klasifikasi tanpa mengubah data; panggilan model nantinya terjadi di luar transaksi database."""
+    t = norm(teks)
+    if not t or t in FRASA or t in DAFTAR_ORANG or t == "ingat":
+        return False
+    if any(rx.fullmatch(" ".join(teks.split()).strip(" .!")) for _, rx in PERINTAH_ORANG):
+        return False
+    m = PERINTAH_BELAJAR.fullmatch(teks)
+    if m and not parse.bernominal(m[2] or "") and not (m[1].lower() == "catatan" and (m[2] or "")[:1].isdigit()):
+        return False
+    if re.fullmatch(r"\d{1,2}", t) or perintah(t, pesan)[0] or _pick_get():
+        return False
+    return bool(AWALAN_AI.match(t)) or parse.parse_amount(teks) is None
+
+
+def _balas_ai(pesan, pertanyaan, jawaban):
+    ai.save_history(pertanyaan, jawaban)
+    balas(pesan, jawaban)
+
+
+def jawab_ai(pesan, pertanyaan):
+    try:
+        jawaban = ai.ask(pertanyaan)
+    except ai.AIError as e:
+        log.warning("AI untuk pesan %s gagal: %s", pesan["id"], type(e).__name__)
+        return partial(balas, pesan, tw.AI_GAGAL)
+    return partial(_balas_ai, pesan, pertanyaan, jawaban)
+
+
 def handle(pesan):
     if pesan["jenis"] == "teks":
+        if ai.configured() and perlu_ai(pesan, pesan["teks"]):
+            return jawab_ai(pesan, pesan["teks"])
         return partial(on_text, pesan, pesan["teks"])
     if pesan["jenis"] == "gambar":
         return on_photo(pesan)
@@ -854,6 +895,6 @@ COMMANDS = {
     "simpan": cmd_simpan, "simpan_semua": cmd_simpan_semua, "batal": cmd_batal, "ubah": cmd_ubah,
     "masuk": cmd_masuk, "keluar": cmd_keluar, "kategori": cmd_kategori, "dompet": cmd_dompet, "draf": cmd_draf,
     "hapus": cmd_hapus, "urungkan": cmd_urungkan, "laporan": cmd_laporan, "minggu": cmd_minggu, "bulan": cmd_bulan,
-    "link": cmd_link, "bantuan": cmd_bantuan,
+    "link": cmd_link, "chat_baru": cmd_chat_baru, "bantuan": cmd_bantuan,
 }
 wa.handler = handle

@@ -20,6 +20,10 @@ GUFINN_PUSH_PUBLIC_KEY = os.environ.get("GUFINN_PUSH_PUBLIC_KEY", "")
 GUFINN_PUSH_PRIVATE_KEY = os.environ.get("GUFINN_PUSH_PRIVATE_KEY", "")
 GUFINN_PUSH_CONTACT = os.environ.get("GUFINN_PUSH_CONTACT", "").strip()  # email kontak VAPID (opsional)
 GUFINN_OWNER_NAME = os.environ.get("GUFINN_OWNER_NAME", "Pemilik")
+GUFINN_AI_BASE_URL = os.environ.get("GUFINN_AI_BASE_URL", "").rstrip("/")
+GUFINN_AI_API_KEY = os.environ.get("GUFINN_AI_API_KEY", "")
+GUFINN_AI_MODEL = os.environ.get("GUFINN_AI_MODEL", "")
+GUFINN_AI_TIMEOUT = max(5, min(int(os.environ.get("GUFINN_AI_TIMEOUT") or "45"), 120))
 WIB = ZoneInfo("Asia/Jakarta")
 
 

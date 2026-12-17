@@ -20,7 +20,8 @@ KUNCI = "kunci-uji"
 RAHASIA = "rahasia-hmac"
 ORIGIN = "https://gufinn.example"
 ENV = ("WAHA_URL", "WAHA_API_KEY", "WAHA_SESSION", "WA_HMAC", "WA_OWNERS", "WA_STT", "GUFINN_ORIGIN", "GUFINN_ACCESS_HASH",
-       "OWNER_IDS", "FIRST_OWNER", "TELEGRAM_ENABLED", "DEV_NO_AUTH", "OCR_ENABLED")
+       "OWNER_IDS", "FIRST_OWNER", "TELEGRAM_ENABLED", "DEV_NO_AUTH", "OCR_ENABLED",
+       "GUFINN_AI_BASE_URL", "GUFINN_AI_API_KEY", "GUFINN_AI_MODEL", "GUFINN_AI_TIMEOUT")
 
 
 def event(mid, text=None, frm=OWNER + "@c.us", ts=None, alt=None, from_me=False, message=None, session="gufinn", **payload):
@@ -53,6 +54,8 @@ class WaBase(unittest.TestCase):
         config.GUFINN_ACCESS_HASH = hashlib.sha256(b"kunci-web").hexdigest()
         config.OWNER_IDS, config.FIRST_OWNER, config.TELEGRAM_ENABLED, config.DEV_NO_AUTH = set(), None, False, False
         config.OCR_ENABLED = True
+        config.GUFINN_AI_BASE_URL = config.GUFINN_AI_API_KEY = config.GUFINN_AI_MODEL = ""
+        config.GUFINN_AI_TIMEOUT = 45
         web._buckets.clear()
         web._windows.clear() if hasattr(web, "_windows") else None
         wa._sent.clear()
