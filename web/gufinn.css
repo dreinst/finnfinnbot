@@ -90,7 +90,12 @@ input, select {
   font-size: 16px;
 }
 .app-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 0 24px; }
-#view { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
+#view { padding-bottom: 32px; }
+.dibuat { margin: 0; padding-top: 12px; border-top: 1px solid var(--line); text-align: center; font-size: 13px; color: var(--muted); }
+.dibuat a { color: inherit; }
+.dibuat a:hover, .dibuat a:focus-visible { text-decoration: underline; }
+#app > .dibuat { margin-bottom: calc(112px + env(safe-area-inset-bottom)); }
+@media print { .dibuat { display: none; } }
 .hero {
   background: radial-gradient(ellipse at 95% 0%, rgba(198,242,78,.12), transparent 55%), linear-gradient(135deg,#24351b,#10160e);
 }
